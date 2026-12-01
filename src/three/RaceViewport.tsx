@@ -425,6 +425,12 @@ export function RaceViewport(props: RaceViewportProps) {
       }
     };
 
+    const domEl = sceneRenderer.renderer.domElement;
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+    };
+    domEl.addEventListener('webglcontextlost', handleContextLost, false);
+
     if (sceneRenderer.isSoftwareGl) {
       scheduleSoftwareGlFrame(sceneRenderer.renderer, () => disposed, (id) => { frameId = id; }, tick);
     } else {
@@ -433,6 +439,7 @@ export function RaceViewport(props: RaceViewportProps) {
 
     return () => {
       disposed = true;
+      domEl.removeEventListener('webglcontextlost', handleContextLost, false);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       unsubscribeSettings();

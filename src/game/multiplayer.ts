@@ -20,12 +20,14 @@ export interface PlaylistEntry {
 export interface ServerLeaderboardEntry {
   trackId: string;
   classId?: CarClassId | string;
+  eventId?: string;
   peerId: string;
   driverName: string;
   carId: string;
   lapTimeSeconds: number;
   trackLengthMeters: number;
   recordedAt: number;
+  verifiedGhost?: boolean;
 }
 
 export interface RaceResultReportEntry {
@@ -902,6 +904,28 @@ export class MultiplayerClient {
             this.syncPeerPingsFromRoom(this.room);
             this.setConnectionMode('server');
             this.onRoomUpdate?.(this.room);
+          } else if (type === 'room:peer_delta') {
+            const updatedPeer = msg.peer as RoomPeer | undefined;
+            if (this.room && updatedPeer?.peerId) {
+              const nextPeers = this.room.peers.some((p) => p.peerId === updatedPeer.peerId)
+                ? this.room.peers.map((p) => (p.peerId === updatedPeer.peerId ? updatedPeer : p))
+                : [...this.room.peers, updatedPeer];
+              this.room = {
+                ...this.room,
+                peers: nextPeers,
+                players: { ...(this.room.players ?? {}), [updatedPeer.peerId]: updatedPeer },
+              };
+              this.syncPeerPingsFromRoom(this.room);
+              this.onRoomUpdate?.(this.room);
+            }
+          } else if (type === 'room:votes_delta') {
+            if (this.room && msg.trackVotes && typeof msg.trackVotes === 'object') {
+              this.room = {
+                ...this.room,
+                trackVotes: msg.trackVotes as Record<string, string>,
+              };
+              this.onRoomUpdate?.(this.room);
+            }
           } else if (type === 'room:started') {
             const incomingRoom = msg.room as RoomState;
             const wasStarted = this.room?.started;

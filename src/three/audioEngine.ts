@@ -1,5 +1,17 @@
+/**
+ * Browser Web Audio Runtime & 3D Spatial Mixer (src/three/audioEngine.ts)
+ * Architecture boundary: Owns live AudioContext nodes, 3D HRTF opponent panners,
+ * surface/collision foley, tunnel reverb, and 7-channel mixing. Pure DSP math &
+ * acoustic profile definitions live in src/game/audio.ts.
+ */
 import { CarClassId, CarSpec, SoundProfileId, TrackSurfaceType } from '../game/types';
 import type { GameSettings } from '../game/settings';
+/**
+ * Browser Web Audio Runtime & 3D Spatial Mixer (src/three/audioEngine.ts)
+ * Architecture boundary: Owns live AudioContext nodes, 3D HRTF opponent panners,
+ * surface/collision foley, tunnel reverb, and 7-channel mixing. Pure DSP math &
+ * acoustic profile definitions live in src/game/audio.ts.
+ */
 import {
   AcousticProfile,
   computeWarmFundamentalHz,

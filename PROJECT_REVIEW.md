@@ -1,5 +1,8 @@
 # Apex Miniature — Project Review & Improvement List
 
+> [!TIP]
+> **Status (2026-12-01):** All actionable engineering, security, build, architecture, accessibility, testing, and gameplay items below have been implemented and verified (`npx tsc --noEmit`, `npm run test:all`, `npm run build`).
+
 _Reviewed: 2026-12-01 · Scope: repo hygiene, build/deploy, server security, architecture, performance, testing, docs._
 
 **Health check at time of review:** `npx tsc --noEmit` ✅ (also clean with `--strict`) · `npm test` ✅ 81/81 passing in ~1.8 s.

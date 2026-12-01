@@ -9,6 +9,7 @@ import {
   GhostTargetMode,
   MedalTier,
   RaceConfig,
+  TimeOfDayPreset,
   TireCompound,
   TrackSpec,
   WeatherPresetId,
@@ -712,6 +713,166 @@ export function formatDailyShareCard(challenge: DailyHotlapChallenge, best: Dail
     `${track.name} · ${car.name}`,
     `Best Lap: ${timeStr} [${medalLabel}] · Top Speed: ${best?.topSpeedKmh ?? 0} km/h`,
   ].join('\n');
+}
+
+// ============================================================================
+// WEEKLY ONLINE EVENTS & SERVER-VERIFIED GHOSTS
+// ============================================================================
+
+export interface WeeklyOnlineEvent {
+  weekKey: string;
+  eventId: string;
+  title: string;
+  trackId: string;
+  classId: CarClassId;
+  carId: string;
+  weatherPreset: WeatherPresetId;
+  timeOfDay: TimeOfDayPreset;
+  compound: TireCompound;
+  targets: TrackMedalTargets;
+}
+
+export interface WeeklyEventBest {
+  weekKey: string;
+  bestLapTime: number;
+  medal: MedalTier | null;
+  topSpeedKmh: number;
+}
+
+const WEEKLY_STORAGE_KEY = 'apex_weekly_event_v1';
+
+export function getCurrentWeekKey(date = new Date()): string {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function getWeeklyOnlineEvent(weekKey = getCurrentWeekKey()): WeeklyOnlineEvent {
+  const h = hashDateString(`apex-weekly-${weekKey}`);
+  const track = TRACKS[h % TRACKS.length];
+  const car = CARS[(h >>> 9) % CARS.length];
+  const weatherPool: WeatherPresetId[] = ['clear-dry', 'overcast', 'drying-track', 'clear-dry'];
+  const weatherPreset = weatherPool[(h >>> 17) % weatherPool.length];
+  const todPool: TimeOfDayPreset[] = ['midday', 'golden-hour', 'dawn', 'dusk'];
+  const timeOfDay = todPool[(h >>> 21) % todPool.length];
+  const compound: TireCompound = weatherPreset === 'drying-track' ? 'wet' : 'soft';
+  const targets = computeTrackClassMedalTargets(track, car.classId);
+
+  return {
+    weekKey,
+    eventId: `weekly-${weekKey}`,
+    title: `Weekly Online · ${track.shortName} (${car.name})`,
+    trackId: track.id,
+    classId: car.classId,
+    carId: car.id,
+    weatherPreset,
+    timeOfDay,
+    compound,
+    targets,
+  };
+}
+
+export function getWeeklyEventBest(weekKey = getCurrentWeekKey()): WeeklyEventBest | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(WEEKLY_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, WeeklyEventBest>;
+    return map[weekKey] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordWeeklyEventLap(
+  weekKey: string,
+  lapTime: number,
+  topSpeedKmh: number,
+): WeeklyEventBest {
+  const ev = getWeeklyOnlineEvent(weekKey);
+  const prev = getWeeklyEventBest(weekKey);
+  const bestLapTime = prev ? Math.min(prev.bestLapTime, lapTime) : lapTime;
+  const next: WeeklyEventBest = {
+    weekKey,
+    bestLapTime,
+    medal: evaluateMedal(bestLapTime, ev.targets),
+    topSpeedKmh: Math.max(prev?.topSpeedKmh ?? 0, Math.round(topSpeedKmh)),
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(WEEKLY_STORAGE_KEY);
+      const map: Record<string, WeeklyEventBest> = raw ? JSON.parse(raw) : {};
+      map[weekKey] = next;
+      localStorage.setItem(WEEKLY_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function getRecordsApiBase(): string {
+  if (typeof window === 'undefined') return '';
+  return window.location.pathname.startsWith('/Apex-Miniature') ? '/Apex-Miniature' : '';
+}
+
+export interface ServerGhostSummary {
+  id: string;
+  trackId: string;
+  classId: string;
+  carId: string;
+  driverName: string;
+  lapTimeSeconds: number;
+  recordedAt: number;
+  samples: GhostSample[];
+}
+
+export async function fetchServerGhosts(
+  trackId: string,
+  classId?: string,
+): Promise<ServerGhostSummary[]> {
+  try {
+    const params = new URLSearchParams({ trackId });
+    if (classId) params.set('classId', classId);
+    const res = await fetch(`${getRecordsApiBase()}/api/ghosts?${params.toString()}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ghosts?: ServerGhostSummary[] };
+    return Array.isArray(data.ghosts) ? data.ghosts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadVerifiedGhostLap(params: {
+  trackId: string;
+  classId: string;
+  carId: string;
+  driverName: string;
+  lapTimeSeconds: number;
+  samples: GhostSample[];
+  eventId?: string;
+}): Promise<boolean> {
+  try {
+    const res = await fetch(`${getRecordsApiBase()}/api/leaderboard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: params.trackId,
+        classId: params.classId,
+        carId: params.carId,
+        driverName: params.driverName,
+        elapsed: params.lapTimeSeconds,
+        eventId: params.eventId,
+        ghostSamples: params.samples,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 // ==================== Last Race Config & Favorites Persistence ====================

@@ -47,10 +47,17 @@ const DEFAULT_FALLBACK_TUNING: TuningConfig = {
   aiBrakeMarginScale: 1.0,
 };
 
+interface RawTuningJson extends Partial<TuningConfig> {
+  global?: Partial<TuningConfig>;
+  classes?: Record<string, Partial<TuningConfig>>;
+}
+
+const typedTuningConfig = tuningConfigRaw as RawTuningJson;
+
 // Global base config
 const rawGlobal: Partial<TuningConfig> =
-  (tuningConfigRaw as any).global ??
-  ((tuningConfigRaw as any).downforceScale !== undefined ? tuningConfigRaw : {});
+  typedTuningConfig.global ??
+  (typedTuningConfig.downforceScale !== undefined ? typedTuningConfig : {});
 
 export const GLOBAL_TUNING_CONFIG: TuningConfig = clampProfile(rawGlobal, DEFAULT_FALLBACK_TUNING);
 
@@ -59,7 +66,7 @@ export const GLOBAL_TUNING_CONFIG: TuningConfig = clampProfile(rawGlobal, DEFAUL
  */
 export function resolveTuningConfig(carClass?: CarClassId | string): TuningConfig {
   if (!carClass) return GLOBAL_TUNING_CONFIG;
-  const classesMap = (tuningConfigRaw as any).classes;
+  const classesMap = typedTuningConfig.classes;
   if (!classesMap || typeof classesMap !== 'object') {
     return GLOBAL_TUNING_CONFIG;
   }

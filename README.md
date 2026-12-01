@@ -11,7 +11,7 @@
 ## Key Features
 
 - **Multi-Class Motorsport Roster & Global Circuits:** Race across Hypercar/GTP, LMP2, GT3, GT4, Historic & Modern Formula 1 eras, Touring, and Cup categories on flagship international circuits and custom tracks.
-- **Deep Sim-Cade Physics & Strategy:** Realistic tire and brake thermal modeling, aerodynamic downforce & slipstream drafting, wet/drying track rubbering, hybrid ERS deployment, Traction Control (TC 0–3), Stability Control, brake bias, standing/rolling starts, and on-track tactical pit servicing.
+- **Deep Sim-Cade Physics & Strategy:** Realistic tire and brake thermal modeling, aerodynamic downforce & slipstream drafting, wet/drying track rubbering, hybrid ERS deployment, Traction Control (TC 0–3), Stability Control, brake bias, standing/rolling starts, and on-track tactical service stops.
 - **7 Camera Views & Broadcast Director:** Cycle between Chase Near, Chase Far, T-Cam / Roll Hoop, Cockpit, Hood, Bumper, and Trackside TV Broadcast cameras, complete with Look-to-Apex, Look Back, and dynamic FOV.
 - **Instant Replay Theater, Flashback & Photo Mode:** Rewind 5.5 seconds mid-race (`F`), review full races with automatic highlight bookmarks (overtakes, fastest laps, incidents), and capture watermarked PNG screenshots in free-cam Photo Mode (`F9`) with depth-of-field tilt-shift and color grading filters.
 - **Dynamic Time-of-Day & Visual FX:** Midday, Dawn, Golden Hour, Dusk, Night, and Dynamic 24-Hour cycles with glowing brake rotors, FIA rain lights, night headlight cones, pooled tire smoke, sparks, exhaust backfires, wet rooster-tail spray, and optional HDR bloom & miniature tilt-shift post-processing.
@@ -51,16 +51,20 @@ All keyboard bindings, gamepad deadzones/linearity/rumble, and touch layouts are
 ```bash
 npm install
 npm run dev       # Express + WebSocket + Vite dev server on port 3000
-npm test          # Run unit & physics test suite (Vitest)
+npm test          # Run unit, security & physics regression suite (node:test via tsx)
+npm run test:soak # Run 43-circuit x 10-class soak & lifecycle suite
+npm run test:e2e  # Run HTTP/WebSocket server smoke & security test suite
+npm run test:all  # Run all test suites (unit + soak + e2e)
 npm run build     # Production build with PWA service worker generation
-npm run lint      # TypeScript typecheck
+npm run lint      # TypeScript strict typecheck
+npm run clean     # Cross-platform cleanup of dist/ and server.js
 ```
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4
 - **3D Rendering:** Three.js (procedural PBR materials, instanced VFX, custom post-processing)
 - **Audio:** Web Audio API procedural multi-harmonic engine, spatial Doppler opponent synth & surface foley
 - **Multiplayer Backend:** Express + Node.js WebSocket Server (`ws`) with binary telemetry protocol

@@ -582,11 +582,55 @@ export function generateRandomAiLivery(
  * Assigns shuffled AI Roster drivers with randomized liveries & realistic pace spread
  * so every race features fresh liveries and varied driver personalities on the grid.
  */
+export interface RivalDifficultyOverride {
+  skillOffset: number; // -0.08 .. +0.08
+  aggressionOffset: number; // -0.25 .. +0.25
+}
+
+const RIVAL_OVERRIDES_STORAGE_KEY = 'apex_rival_overrides_v1';
+
+export function loadRivalOverrides(): Record<string, RivalDifficultyOverride> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(RIVAL_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, RivalDifficultyOverride>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveRivalOverride(driverId: string, override: RivalDifficultyOverride): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const map = loadRivalOverrides();
+    map[driverId] = {
+      skillOffset: Math.max(-0.08, Math.min(0.08, Number(override.skillOffset) || 0)),
+      aggressionOffset: Math.max(-0.25, Math.min(0.25, Number(override.aggressionOffset) || 0)),
+    };
+    localStorage.setItem(RIVAL_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resetRivalOverrides(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(RIVAL_OVERRIDES_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function assignAiRosterGrid(
   count: number,
   difficulty: AIDifficulty,
   baseDifficultyMultiplier: number,
+  customOverrides?: Record<string, RivalDifficultyOverride>,
 ): AiRosterAssignment[] {
+  const overrides = customOverrides ?? loadRivalOverrides();
   // Shuffle by 2-car team pairs so different teams rotate up front while teammates stay paired
   const teamPairs: AiDriverProfile[][] = [];
   for (let i = 0; i < AI_DRIVER_ROSTER.length; i += 2) {
@@ -605,14 +649,22 @@ export function assignAiRosterGrid(
 
   const result: AiRosterAssignment[] = [];
   for (let i = 0; i < count; i++) {
-    const profile = shuffledRoster[i % shuffledRoster.length];
+    const baseProfile = shuffledRoster[i % shuffledRoster.length];
+    const ov = overrides[baseProfile.id];
+    const profile: AiDriverProfile = ov
+      ? {
+          ...baseProfile,
+          skill: Math.max(0.84, Math.min(1.08, baseProfile.skill + ov.skillOffset)),
+          aggression: Math.max(0.15, Math.min(0.98, baseProfile.aggression + ov.aggressionOffset)),
+        }
+      : baseProfile;
     const palette = shuffledPalettes[i % shuffledPalettes.length];
     // Combine driver skill rating with difficulty spread (wider on Alien so field spreads naturally)
     const skillDelta = profile.skill - 0.98; // roughly -0.06 .. +0.06
     const spreadScale = difficulty === 'Alien' ? 1.15 : difficulty === 'Pro' ? 0.95 : 0.75;
     const paceMultiplier = Math.max(
       0.74,
-      Math.min(1.06, baseDifficultyMultiplier * (1 + skillDelta * spreadScale)),
+      Math.min(1.08, baseDifficultyMultiplier * (1 + skillDelta * spreadScale)),
     );
     const useCustomRandomLivery = Math.random() < 0.65;
     result.push({

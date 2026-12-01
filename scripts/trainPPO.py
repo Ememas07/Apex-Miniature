@@ -344,7 +344,7 @@ VARIANTS = {
         "adaptive_tracks": True,
         "checkpoint_metric": "pace",
         "weights": os.path.join(POLICIES_BIN_DIR, "class_hypercar_gtp.bin"),
-        "backup": os.path.join("audit", "class_hypercar_gtp.best.bin"),
+        "backup": os.path.join("audit", "rl_checkpoints", "class_hypercar_gtp.best.bin"),
         "pool_dir": os.path.join("audit", "selfplay_pool_class_hypercar_gtp"),
         "curriculum": "class_full_lap_2phase",
         "traffic_mix": {"soloRatio": 1.0, "scriptedRatio": 0.0, "selfplayRatio": 0.0},

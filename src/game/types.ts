@@ -693,6 +693,8 @@ export interface HudSnapshot {
   rearCarGapM?: number | null;
   rearCarClosingKmh?: number;
   rearCarLateralM?: number;
+  simStepMs?: number;
+  workerActive?: boolean;
   radioMessage?: RaceRadioMessage | null;
   mecachromeWarning?: boolean;
   mecachromeRemaining?: number;

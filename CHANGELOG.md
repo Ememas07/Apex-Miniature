@@ -4,6 +4,14 @@ All notable changes to **Apex Miniature** are documented in this file, ordered f
 
 ---
 
+## 2026-12-01 13:15
+- Hardened online multiplayer and community APIs: community track upvotes now require a voter ID and prevent duplicate votes from the same IP, Elo and Safety Ratings are now tracked server-side so badges cannot be spoofed, custom liveries are validated for size and decal limits before broadcasting, built-in circuit leaderboard submissions reject mismatched track lengths, and HTTP/WebSocket rate limits and room caps protect public lobbies.
+- Reduced multiplayer lobby bandwidth by sending lightweight peer and track-vote delta updates instead of rebroadcasting full room state on every small change, and moved runtime server data into a dedicated `data/` directory with non-blocking debounced saves.
+- Added **Server-Verified Ghosts** (`/api/ghosts`), **Weekly Online Events** (rotating ISO-week circuit, class, and weather challenges), **Custom Rival Skill & Aggression Overrides** for the 24-driver AI roster, and **Save Data Backup & Cloud Sync** (`APXS-...` codes plus JSON export/import) in Settings.
+- Eliminated full-app re-renders during races by moving live HUD updates to an external store, added a crash-recovering **Error Boundary** with automatic stale-chunk reload and WebGL context-loss protection, and added an optional simulation/worker timing readout next to the FPS counter.
+- Slimmed production builds and repository weight by moving raw `.obj`/`.mtl` source meshes to `models/raw-cars/`, shipping GLB-only car models in `dist/`, removing unused AI Studio assets and duplicate files, fixing the PWA manifest scope (`./`) for subpath installs, splitting Three.js and UI vendor chunks, and adding offline-safe font fallbacks.
+- Improved accessibility and tooling with `prefers-reduced-motion` auto-detection, pinch-zoom enabled in menus, reusable `Escape`/focus-trap modal navigation, a lightweight multi-language interface switcher (English, Español, Català), a GitHub Actions CI workflow, an automatic `v2 -> v1` AI promotion gate in `scripts/benchAndAudit.py`, and expanded security and deterministic physics regression test suites.
+
 ## 2026-11-25 08:58
 - Added an in-game **Changelog** button in the top-right paddock header that opens a searchable **Changelog & Git History** modal displaying the full git commit log (with category badges, commit hashes, authors, timestamps, and merge filtering) alongside curated Release Notes.
 - Backfilled `CHANGELOG.md` with all previously missing historical commits and milestones from the project's initial launch on 2026-11-15 through 2026-11-22.

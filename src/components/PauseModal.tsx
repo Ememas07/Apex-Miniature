@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX, ArrowLeft, Settings, Download, Camera, Film, RotateCcw } from 'lucide-react';
+import { useI18n } from '../game/i18n';
 import { formatLapTime } from '../game/physics';
 import { RecordedBcLap, telemetryRecorder } from '../game/telemetryRecorder';
+import { useModalA11y } from './useModalA11y';
 
 interface PauseModalProps {
   onResume: () => void;
@@ -34,6 +36,9 @@ export function PauseModal({
   isMuted: propMuted,
   onToggleMute,
 }: PauseModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalA11y(dialogRef, onResume);
+  const { t } = useI18n();
   const [recordedLaps, setRecordedLaps] = useState<RecordedBcLap[]>(() =>
     telemetryRecorder.getRecordedLaps(),
   );

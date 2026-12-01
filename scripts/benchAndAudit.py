@@ -372,6 +372,11 @@ def main():
     )
     parser.add_argument("--weights", default=None, help="Explicit path to ANB1 .bin (or legacy .json) policy file")
     parser.add_argument("--all", action="store_true", help="Benchmark all present unified models (v1, v2) and per-class models")
+    parser.add_argument(
+        "--promote-if-better",
+        action="store_true",
+        help="Compare v2 against v1 and automatically promote v2 -> v1 only if lap time, completion, and incident rate all improve",
+    )
     parser.add_argument("--envs", type=int, default=16, help="Parallel evaluation batch size")
     parser.add_argument("--max-steps", type=int, default=6000, help="Max steps per episode")
     parser.add_argument("--all-liveries", action="store_true", help="Test all selectable liveries")
@@ -401,6 +406,11 @@ def main():
             p = class_bin_path(cls)
             if os.path.exists(p):
                 eval_targets.append((p, cls))
+    elif args.promote_if_better:
+        for slot in ["v1", "v2"]:
+            p = os.path.join(POLICIES_BIN_DIR, f"aiPolicyWeights_{slot}.bin")
+            if os.path.exists(p):
+                eval_targets.append((p, None))
     elif args.all:
         for slot in ["v1", "v2"]:
             p = os.path.join(POLICIES_BIN_DIR, f"aiPolicyWeights_{slot}.bin")
@@ -486,6 +496,36 @@ def main():
                 indent=2,
             )
         md_text = build_markdown_audit(all_evaluations, baseline_summary=baseline_summary)
+
+        if args.promote_if_better and len(all_evaluations) >= 2:
+            import shutil
+
+            by_name = {os.path.basename(e["summary"].get("weights", "")): e["summary"] for e in all_evaluations}
+            v1_sum = by_name.get("aiPolicyWeights_v1.bin")
+            v2_sum = by_name.get("aiPolicyWeights_v2.bin")
+            if v1_sum and v2_sum:
+                v1_lap = float(v1_sum.get("meanLapTime") or 1e9)
+                v2_lap = float(v2_sum.get("meanLapTime") or 1e9)
+                v1_comp = float(v1_sum.get("completionRate") or 0.0)
+                v2_comp = float(v2_sum.get("completionRate") or 0.0)
+                v1_off = float(v1_sum.get("meanOfftrackRatio") or 1.0)
+                v2_off = float(v2_sum.get("meanOfftrackRatio") or 1.0)
+                passed = v2_lap < v1_lap and v2_comp >= v1_comp and v2_off <= v1_off
+                verdict = "PROMOTED (v2 -> v1)" if passed else "HELD (v1 retained)"
+                gate_note = (
+                    f"\n## Automatic Promotion Gate (`v2 -> v1`): {verdict}\n"
+                    f"- Mean Lap Time: v1={v1_lap:.3f}s vs v2={v2_lap:.3f}s\n"
+                    f"- Completion Rate: v1={v1_comp:.3f} vs v2={v2_comp:.3f}\n"
+                    f"- Off-Track Ratio: v1={v1_off:.4f} vs v2={v2_off:.4f}\n"
+                )
+                md_text += gate_note
+                print(gate_note)
+                if passed:
+                    shutil.copy2(
+                        os.path.join(POLICIES_BIN_DIR, "aiPolicyWeights_v2.bin"),
+                        os.path.join(POLICIES_BIN_DIR, "aiPolicyWeights_v1.bin"),
+                    )
+
         with open(md_path, "w", encoding="utf-8") as mf:
             mf.write(md_text)
 

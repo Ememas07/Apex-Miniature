@@ -1772,7 +1772,9 @@ test('KN5 to OBJ Converter & Livery Visualizer: smooth normals, 4 wheels on Orec
   // 1. Converted OBJs have 4 wheels and proper low-poly triangle budgets
   let checkedObjCount = 0;
   const checkObj = (carFolder: string, required = true) => {
-    const objPath = path.resolve('models/lowpoly-cars', carFolder, `${carFolder}.obj`);
+    const rawObjPath = path.resolve('models/raw-cars', carFolder, `${carFolder}.obj`);
+    const legacyObjPath = path.resolve('models/lowpoly-cars', carFolder, `${carFolder}.obj`);
+    const objPath = fs.existsSync(rawObjPath) ? rawObjPath : legacyObjPath;
     if (!fs.existsSync(objPath)) {
       if (!required) return;
       assert.ok(false, `Model file not found: ${objPath}`);
@@ -1841,11 +1843,12 @@ test('KN5 to OBJ Converter & Livery Visualizer: smooth normals, 4 wheels on Orec
 });
 
 test('Multiplayer URL builder preserves deployment base path and window.location.host', () => {
-  const originalWindow = (globalThis as any).window;
+  const g = globalThis as unknown as { window?: { location: { protocol: string; host: string; pathname: string } } };
+  const originalWindow = g.window;
 
   try {
     // Production subpath without trailing slash
-    (globalThis as any).window = {
+    g.window = {
       location: {
         protocol: 'https:',
         host: 'marc-mas.ddns.net',
@@ -1857,7 +1860,7 @@ test('Multiplayer URL builder preserves deployment base path and window.location
     assert.equal(getRoomRestUrl('room1'), '/Apex-Miniature/api/rooms/ROOM1');
 
     // Production subpath with trailing slash
-    (globalThis as any).window = {
+    g.window = {
       location: {
         protocol: 'https:',
         host: 'marc-mas.ddns.net',
@@ -1868,7 +1871,7 @@ test('Multiplayer URL builder preserves deployment base path and window.location
     assert.equal(getWebSocketUrl(), 'wss://marc-mas.ddns.net/Apex-Miniature/ws');
 
     // Production subpath with index.html
-    (globalThis as any).window = {
+    g.window = {
       location: {
         protocol: 'https:',
         host: 'marc-mas.ddns.net',
@@ -1879,7 +1882,7 @@ test('Multiplayer URL builder preserves deployment base path and window.location
     assert.equal(getWebSocketUrl(), 'wss://marc-mas.ddns.net/Apex-Miniature/ws');
 
     // Local dev with port 3000
-    (globalThis as any).window = {
+    g.window = {
       location: {
         protocol: 'http:',
         host: 'localhost:3000',
@@ -1891,7 +1894,7 @@ test('Multiplayer URL builder preserves deployment base path and window.location
     assert.equal(getRoomRestUrl('test2'), '/api/rooms/TEST2');
 
     // Local dev with port 5173
-    (globalThis as any).window = {
+    g.window = {
       location: {
         protocol: 'http:',
         host: 'localhost:5173',
@@ -1901,38 +1904,43 @@ test('Multiplayer URL builder preserves deployment base path and window.location
     assert.equal(getWebSocketUrl(), 'ws://localhost:5173/ws');
   } finally {
     if (originalWindow === undefined) {
-      delete (globalThis as any).window;
+      delete g.window;
     } else {
-      (globalThis as any).window = originalWindow;
+      g.window = originalWindow;
     }
   }
 });
 
 test('MultiplayerClient queues outbound messages until WebSocket is OPEN', async () => {
   const mp = new MultiplayerClient();
+  const mpInternal = mp as unknown as {
+    ws: WebSocket | null;
+    outboundQueue: string[];
+    flushOutboundQueue: () => void;
+  };
   const sentMessages: string[] = [];
   const fakeSocket = {
     readyState: 0, // CONNECTING
     send: (msg: string) => sentMessages.push(msg),
     close: () => {},
-  } as unknown as WebSocket;
+  };
 
-  (mp as any).ws = fakeSocket;
+  mpInternal.ws = fakeSocket as unknown as WebSocket;
 
   // Attempting to send while CONNECTING queues the payload
-  await mp.joinRoom('ABC12', 'Player1', 'ferrari-499p', {} as any);
+  await mp.joinRoom('ABC12', 'Player1', 'ferrari-499p', {} as LiveryConfig);
   assert.equal(sentMessages.length, 0, 'Should not send while readyState is CONNECTING');
-  assert.equal((mp as any).outboundQueue.length, 1, 'Should queue outbound join message');
-  const queuedMsg = JSON.parse((mp as any).outboundQueue[0]);
+  assert.equal(mpInternal.outboundQueue.length, 1, 'Should queue outbound join message');
+  const queuedMsg = JSON.parse(mpInternal.outboundQueue[0]);
   assert.equal(queuedMsg.type, 'room:join');
   assert.equal(queuedMsg.code, 'ABC12');
 
   // Transition socket to OPEN and flush queue
-  (fakeSocket as any).readyState = 1; // OPEN
-  (mp as any).flushOutboundQueue();
+  fakeSocket.readyState = 1; // OPEN
+  mpInternal.flushOutboundQueue();
 
   assert.equal(sentMessages.length, 1, 'Queued message should be flushed once OPEN');
-  assert.equal((mp as any).outboundQueue.length, 0, 'Queue should be empty after flush');
+  assert.equal(mpInternal.outboundQueue.length, 0, 'Queue should be empty after flush');
   const sentMsg = JSON.parse(sentMessages[0]);
   assert.equal(sentMsg.type, 'room:join');
   assert.equal(sentMsg.code, 'ABC12');

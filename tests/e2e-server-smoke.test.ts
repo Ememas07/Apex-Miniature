@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 
@@ -126,10 +127,7 @@ function restoreFile(filePath: string, snap: { existed: boolean; content: Buffer
 
 test('E2E Server Smoke: HTTP/WS room create, ban, playlist, lap sanity, tracks gallery & HTML smoke', async () => {
   const repoRoot = process.cwd();
-  const tracksFile = path.join(repoRoot, 'audit', 'community_tracks.json');
-  const leaderboardFile = path.join(repoRoot, 'audit', 'mp_leaderboard.json');
-  const tracksSnap = snapshotFile(tracksFile);
-  const leaderboardSnap = snapshotFile(leaderboardFile);
+  const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apex-e2e-data-'));
 
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -144,6 +142,7 @@ test('E2E Server Smoke: HTTP/WS room create, ban, playlist, lap sanity, tracks g
     env: {
       ...process.env,
       PORT: String(port),
+      DATA_DIR: tempDataDir,
       NODE_ENV: 'production',
       DISABLE_HMR: 'true',
     },
@@ -224,6 +223,77 @@ test('E2E Server Smoke: HTTP/WS room create, ban, playlist, lap sanity, tracks g
     assert.equal(upvoteRes.status, 200);
     const upvoteJson = (await upvoteRes.json()) as { upvotes: number };
     assert.equal(upvoteJson.upvotes, publishJson.track.upvotes + 1);
+
+    // Security 1.1: missing voterId returns 400, and second upvote from same IP with different voterId does not increment
+    const missingVoterRes = await fetch(`${baseUrl}/api/tracks/${encodeURIComponent(createdTrackId)}/upvote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingVoterRes.status, 400);
+
+    const dupIpUpvoteRes = await fetch(`${baseUrl}/api/tracks/${encodeURIComponent(createdTrackId)}/upvote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'smoke-voter-spoof-2' }),
+    });
+    assert.equal(dupIpUpvoteRes.status, 200);
+    const dupIpJson = (await dupIpUpvoteRes.json()) as { upvotes: number; alreadyVoted?: boolean };
+    assert.equal(dupIpJson.upvotes, upvoteJson.upvotes);
+    assert.equal(dupIpJson.alreadyVoted, true);
+
+    // Security 1.4: built-in trackLength spoofing is rejected
+    const spoofLengthRes = await fetch(`${baseUrl}/api/leaderboard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: 'monza',
+        peerId: 'spoof-len',
+        driverName: 'Spoofer',
+        carId: 'ferrari-499p',
+        trackLength: 500,
+        elapsed: 15.0,
+      }),
+    });
+    assert.equal(spoofLengthRes.status, 400);
+
+    // 9.1: Verified ghost upload & retrieval
+    const ghostSamples = Array.from({ length: 10 }, (_, i) => {
+      const frac = i / 9;
+      return { time: frac * 98.5, trackT: frac, x: frac * 5000, y: 0, z: 0, heading: 0, pitch: 0, roll: 0 };
+    });
+    const ghostLapRes = await fetch(`${baseUrl}/api/leaderboard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trackId: 'monza',
+        classId: 'HYPERCAR_GTP',
+        peerId: 'ghost-driver',
+        driverName: 'GhostPro',
+        carId: 'ferrari-499p',
+        elapsed: 98.5,
+        ghostSamples,
+      }),
+    });
+    assert.equal(ghostLapRes.status, 201);
+    const ghostsGetRes = await fetch(`${baseUrl}/api/ghosts?trackId=monza`);
+    assert.equal(ghostsGetRes.status, 200);
+    const ghostsJson = (await ghostsGetRes.json()) as { ghosts: Array<{ driverName: string }> };
+    assert.ok(ghostsJson.ghosts.some((g) => g.driverName === 'GhostPro'));
+
+    // 9.4: Cloud save sync round-trip
+    const savePushRes = await fetch(`${baseUrl}/api/saves`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: { apex_locale_v1: 'es' } }),
+    });
+    assert.equal(savePushRes.status, 201);
+    const savePushJson = (await savePushRes.json()) as { syncCode: string };
+    assert.ok(savePushJson.syncCode.startsWith('APXS-'));
+    const savePullRes = await fetch(`${baseUrl}/api/saves/${encodeURIComponent(savePushJson.syncCode)}`);
+    assert.equal(savePullRes.status, 200);
+    const savePullJson = (await savePullRes.json()) as { bundle: { apex_locale_v1: string } };
+    assert.equal(savePullJson.bundle.apex_locale_v1, 'es');
 
     // 3. Leaderboard HTTP minimum physics lap sanity check
     const badLapRes = await fetch(`${baseUrl}/api/leaderboard`, {
@@ -369,6 +439,38 @@ test('E2E Server Smoke: HTTP/WS room create, ban, playlist, lap sanity, tracks g
     );
     const lbUpdate = await hostConn.queue.next((m) => m.type === 'race:leaderboard_update');
     assert.equal(lbUpdate.trackId, 'spa');
+
+    // Security 1.2 & 1.9: Self-reported Elo/SR ignored on peer_update + delta message emitted
+    guestConn.ws.send(
+      JSON.stringify({
+        type: 'room:peer_update',
+        eloRating: 9999,
+        safetyRating: 100,
+        ready: true,
+      }),
+    );
+    const peerDelta = await hostConn.queue.next((m) => m.type === 'room:peer_delta');
+    const updatedPeer = peerDelta.peer as { eloRating: number; safetyRating: number; ready: boolean };
+    assert.equal(updatedPeer.eloRating, 1200);
+    assert.equal(updatedPeer.safetyRating, 80);
+    assert.equal(updatedPeer.ready, true);
+
+    // Security 1.3: Oversized/excess-decal livery rejected with INVALID_LIVERY
+    guestConn.ws.send(
+      JSON.stringify({
+        type: 'room:peer_update',
+        livery: { decals: Array.from({ length: 30 }, () => ({ shape: 'star', x: 0.5, y: 0.5, scale: 0.1, rotation: 0, color: '#fff', mirror: false })) },
+      }),
+    );
+    const liveryErr = await guestConn.queue.next((m) => m.type === 'room:error' && m.code === 'INVALID_LIVERY');
+    assert.equal(liveryErr.code, 'INVALID_LIVERY');
+
+    // Security 1.5: Chat flood triggers RATE_LIMITED
+    for (let i = 0; i < 8; i++) {
+      guestConn.ws.send(JSON.stringify({ type: 'room:chat', text: `flood-${i}` }));
+    }
+    const rateErr = await guestConn.queue.next((m) => m.type === 'room:error' && m.code === 'RATE_LIMITED');
+    assert.equal(rateErr.code, 'RATE_LIMITED');
   } finally {
     hostConn?.queue.close();
     guestConn?.queue.close();
@@ -389,7 +491,6 @@ test('E2E Server Smoke: HTTP/WS room create, ban, playlist, lap sanity, tracks g
         });
       });
     }
-    restoreFile(tracksFile, tracksSnap);
-    restoreFile(leaderboardFile, leaderboardSnap);
+    fs.rmSync(tempDataDir, { recursive: true, force: true });
   }
 });

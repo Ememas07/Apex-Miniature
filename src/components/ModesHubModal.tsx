@@ -36,11 +36,23 @@ import {
 } from '../game/championship';
 import { formatLapTime } from '../game/physics';
 import {
+  AI_DRIVER_ROSTER,
+  loadRivalOverrides,
+  resetRivalOverrides,
+  RivalDifficultyOverride,
+  saveRivalOverride,
+} from '../game/aiRacecraft';
+import {
   computeTrackClassMedalTargets,
+  fetchServerGhosts,
   formatDailyShareCard,
   getDailyChallengeBest,
   getDailyHotlapChallenge,
+  getWeeklyEventBest,
+  getWeeklyOnlineEvent,
   listPersonalRecords,
+  saveGhostLap,
+  ServerGhostSummary,
 } from '../game/records';
 import {
   LICENSE_TESTS,
@@ -106,6 +118,13 @@ export function ModesHubModal({
   initialTab = 'championship',
 }: ModesHubModalProps) {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const weeklyEvent = useMemo(() => getWeeklyOnlineEvent(), []);
+  const weeklyBest = useMemo(() => getWeeklyEventBest(weeklyEvent.weekKey), [weeklyEvent.weekKey]);
+  const [serverGhosts, setServerGhosts] = useState<ServerGhostSummary[]>([]);
+  const [loadingGhosts, setLoadingGhosts] = useState(false);
+  const [rivalOverrides, setRivalOverrides] = useState<Record<string, RivalDifficultyOverride>>(() =>
+    loadRivalOverrides(),
+  );
 
   // Championship creation & custom builder state
   const [selectedPresetId, setSelectedPresetId] = useState<string>(CHAMPIONSHIP_PRESETS[0].id);
@@ -804,6 +823,83 @@ export function ModesHubModal({
                   </button>
                 </div>
               )}
+
+              {/* Custom AI Difficulty Per Driver/Rival */}
+              <details className="bg-[#141a25] border border-white/10 rounded-lg p-3">
+                <summary className="cursor-pointer text-xs font-display font-bold uppercase tracking-wider text-slate-200 flex items-center justify-between">
+                  <span>Customize 24-Driver Rival Pace &amp; Aggression</span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {Object.keys(rivalOverrides).length} tuned
+                  </span>
+                </summary>
+                <div className="mt-3 space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {AI_DRIVER_ROSTER.map((d) => {
+                    const ov = rivalOverrides[d.id] ?? { skillOffset: 0, aggressionOffset: 0 };
+                    return (
+                      <div
+                        key={d.id}
+                        className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center text-[11px] bg-[#0e131c] border border-white/5 rounded px-2.5 py-1.5"
+                      >
+                        <div className="font-semibold text-slate-200 truncate">
+                          #{d.carNumber} {d.name}
+                        </div>
+                        <label className="flex items-center gap-1.5 text-slate-400">
+                          <span>Pace</span>
+                          <input
+                            type="range"
+                            min={-0.08}
+                            max={0.08}
+                            step={0.01}
+                            value={ov.skillOffset}
+                            onChange={(e) => {
+                              const nextOv = { ...ov, skillOffset: parseFloat(e.target.value) };
+                              saveRivalOverride(d.id, nextOv);
+                              setRivalOverrides((prev) => ({ ...prev, [d.id]: nextOv }));
+                            }}
+                            className="flex-1 accent-amber-400"
+                          />
+                          <span className="font-mono w-10 text-right">
+                            {ov.skillOffset >= 0 ? '+' : ''}
+                            {Math.round(ov.skillOffset * 100)}%
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-1.5 text-slate-400">
+                          <span>Aggr</span>
+                          <input
+                            type="range"
+                            min={-0.25}
+                            max={0.25}
+                            step={0.05}
+                            value={ov.aggressionOffset}
+                            onChange={(e) => {
+                              const nextOv = { ...ov, aggressionOffset: parseFloat(e.target.value) };
+                              saveRivalOverride(d.id, nextOv);
+                              setRivalOverrides((prev) => ({ ...prev, [d.id]: nextOv }));
+                            }}
+                            className="flex-1 accent-rose-400"
+                          />
+                          <span className="font-mono w-10 text-right">
+                            {ov.aggressionOffset >= 0 ? '+' : ''}
+                            {Math.round(ov.aggressionOffset * 100)}%
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetRivalOverrides();
+                      setRivalOverrides({});
+                    }}
+                    className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-slate-300 cursor-pointer"
+                  >
+                    Reset Rival Overrides
+                  </button>
+                </div>
+              </details>
             </div>
           )}
 
@@ -855,6 +951,108 @@ export function ModesHubModal({
                   </button>
                 </div>
               </div>
+
+              {/* Weekly Online Event Card */}
+              <div className="bg-[#151c29] border border-amber-400/35 rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                    <Trophy className="w-3.5 h-3.5" />
+                    <span>Weekly Online Event · {weeklyEvent.weekKey}</span>
+                  </div>
+                  <h3 className="text-base font-display font-extrabold text-white">{weeklyEvent.title}</h3>
+                  <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+                    <span className="uppercase font-mono text-[10px] text-slate-300">
+                      {weeklyEvent.weatherPreset} · {weeklyEvent.timeOfDay}
+                    </span>
+                    <span>· Your Best:</span>
+                    <span className="font-telemetry text-emerald-400 font-bold">
+                      {weeklyBest ? formatLapTime(weeklyBest.bestLapTime) : 'Unranked'}
+                    </span>
+                    {weeklyBest && <MedalBadge medal={weeklyBest.medal} />}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoadingGhosts(true);
+                      void fetchServerGhosts(raceConfig.trackId, currentCar.classId).then((list) => {
+                        setServerGhosts(list);
+                        setLoadingGhosts(false);
+                      });
+                    }}
+                    className="px-3 py-2 rounded bg-[#1a2232] hover:bg-[#232e42] border border-white/15 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    {loadingGhosts ? 'Loading Ghosts…' : 'Top Server Ghosts'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onStartModeSession({
+                        sessionMode: 'time-trial',
+                        trackId: weeklyEvent.trackId,
+                        customTrack: undefined,
+                        playerCarId: weeklyEvent.carId,
+                        activeClasses: [weeklyEvent.classId],
+                        weatherPreset: weeklyEvent.weatherPreset,
+                        timeOfDay: weeklyEvent.timeOfDay,
+                        ghostMode: 'gold',
+                      });
+                      onClose();
+                    }}
+                    className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-xs font-display font-bold text-black flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Enter Weekly Event</span>
+                  </button>
+                </div>
+              </div>
+
+              {serverGhosts.length > 0 && (
+                <div className="bg-[#141a25] border border-emerald-500/30 rounded-lg p-3 space-y-2">
+                  <div className="text-[11px] font-display font-bold uppercase tracking-wider text-emerald-300">
+                    Server-Verified Ghosts ({serverGhosts.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {serverGhosts.map((g, idx) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#0e131c] border border-white/5 text-xs"
+                      >
+                        <div className="truncate">
+                          <span className="font-mono text-emerald-400 mr-1.5">#{idx + 1}</span>
+                          <span className="text-white font-semibold">{g.driverName}</span>
+                          <span className="font-telemetry text-slate-400 ml-2">
+                            {formatLapTime(g.lapTimeSeconds)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveGhostLap({
+                              trackId: g.trackId,
+                              carId: g.carId,
+                              lapTime: g.lapTimeSeconds,
+                              updatedAt: Date.now(),
+                              samples: g.samples,
+                            });
+                            onStartModeSession({
+                              sessionMode: 'time-trial',
+                              trackId: g.trackId,
+                              playerCarId: g.carId,
+                              ghostMode: 'personal-best',
+                            });
+                            onClose();
+                          }}
+                          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                        >
+                          Race Ghost
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Ghost Time Trial Launcher */}
               <div className="bg-[#141a25] border border-white/10 rounded-lg p-4 space-y-3">

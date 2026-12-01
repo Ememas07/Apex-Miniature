@@ -1,17 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActiveRaceHudLayer } from './components/ActiveRaceHudLayer';
 import {
-  ControlsBriefingCard,
   hasDismissedBriefing,
   markBriefingDismissed,
 } from './components/ControlsBriefingCard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { PauseModal } from './components/PauseModal';
 import { LandscapeMobileBanner, OfflineIndicator, PWAInstallButton } from './components/PWAControls';
-import { RaceHUD } from './components/RaceHUD';
 import { RaceMenuModal } from './components/RaceMenuModal';
 import { ReplayAndPhotoOverlay } from './components/ReplayAndPhotoOverlay';
 import { ResultsModal } from './components/ResultsModal';
 import { TitleOverlay } from './components/TitleOverlay';
-import { TouchControlsOverlay } from './components/TouchControlsOverlay';
+import { getHudSnapshot, setHudSnapshot } from './game/hudStore';
 import { getSavedCarSetup } from './game/carSetup';
 import { CAMERA_MODE_ORDER, cycleCameraMode } from './game/camera';
 import { CAR_CLASSES, CARS, getCarById, resolveCarSpecial } from './game/cars';
@@ -218,7 +218,6 @@ export default function App() {
   });
   const pitHandlerRef = useRef<((action: PitServiceAction, nextCompound?: TireCompound) => boolean) | null>(null);
 
-  const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [finalSnapshot, setFinalSnapshot] = useState<HudSnapshot | null>(null);
   const [qualiBanner, setQualiBanner] = useState<{ time: number; gridPos: number } | null>(null);
 
@@ -1128,7 +1127,7 @@ export default function App() {
         runNonce={runNonce}
         mpClient={mpClientRef.current}
         roomPeers={room?.peers ?? []}
-        onHudUpdate={setHud}
+        onHudUpdate={setHudSnapshot}
         onRaceFinish={handleRaceFinish}
         onQualifyingFinish={handleQualifyingFinish}
         onTogglePause={handleTogglePause}
@@ -1368,67 +1367,53 @@ export default function App() {
         )}
       </Suspense>
 
-      {/* Active Race / Qualifying HUD (hidden during Photo Mode & Replay Theater) */}
-      {(phase === 'playing' || phase === 'qualifying') &&
-        hud &&
-        !photoState?.active &&
-        !replayState?.active && (
-          <>
-            <RaceHUD
-              hud={hud}
-              trackId={raceConfig.trackId}
-              customTrack={raceConfig.customTrack}
-              playerCarId={raceConfig.playerCarId}
-              mandatoryServiceStop={Boolean(raceConfig.mandatoryServiceStop)}
-              muted={muted}
-              touchControlsActive={touchControlsActive}
-              mfdPage={mfdPage}
-              onCycleMfd={handleCycleMfd}
-              onCycleTcLevel={() => inRaceControlsRef.current?.cycleTcLevel?.()}
-              onTriggerFlashback={() => inRaceControlsRef.current?.triggerFlashback?.()}
-              onOpenPhotoMode={() => inRaceControlsRef.current?.openPhotoMode?.()}
-              onChangePitStrategy={setPitStrategy}
-              onRequestPitStop={(action, nextCompound) =>
-                pitHandlerRef.current ? pitHandlerRef.current(action, nextCompound) : false
-              }
-              onCycleCamera={handleCycleCamera}
-              onToggleSpectatorCameraMode={() => spectateControlsRef.current?.toggleCameraMode()}
-              onCycleSpectatedCar={(dir) => spectateControlsRef.current?.cycleCar(dir)}
-              onSelectSpectatedCar={(carId) => spectateControlsRef.current?.selectCar(carId)}
-              onToggleMute={handleToggleMute}
-              onTogglePause={handleTogglePause}
-              onReturnToTitle={handleReturnToTitle}
-              onCycleErsMode={() => inRaceControlsRef.current?.cycleErsMode()}
-              onAdjustBrakeBalance={(delta) => inRaceControlsRef.current?.adjustBrakeBalance(delta)}
-              onSetAiPaceOrder={(carId, order) => inRaceControlsRef.current?.setAiPaceOrder(carId, order)}
-              onSetAiErsMode={(carId, mode) => inRaceControlsRef.current?.setAiErsMode(carId, mode)}
-              onCallAiOnTrackService={(carId, action, compound) =>
-                inRaceControlsRef.current?.callAiOnTrackService(carId, action, compound)
-              }
-            />
-            {gameSettings.showControlsBriefing &&
-              !briefingDismissed &&
-              !isAiRaceSession &&
-              hud.countdown > 0 && (
-                <ControlsBriefingCard
-                  carId={raceConfig.playerCarId}
-                  onDismiss={() => {
-                    markBriefingDismissed();
-                    setBriefingDismissed(true);
-                  }}
-                />
-              )}
-            <TouchControlsOverlay
-              visible={touchControlsActive}
-              steerStyle={gameSettings.touchSteerStyle}
-              isFreecam={isAiRaceSession && spectatorCameraMode === 'freecam'}
-              isAiRace={isAiRaceSession}
-              specialLabel={playerSpecial.specialType !== 'none' ? playerSpecial.specialLabel : undefined}
-              specialActive={hud.specialActive}
-              specialCharge={hud.specialCharge}
-            />
-          </>
-        )}
+      {/* Active Race / Qualifying HUD (isolated via external hudStore to avoid App re-renders) */}
+      <ActiveRaceHudLayer
+        visible={
+          (phase === 'playing' || phase === 'qualifying') &&
+          !photoState?.active &&
+          !replayState?.active
+        }
+        trackId={raceConfig.trackId}
+        customTrack={raceConfig.customTrack}
+        playerCarId={raceConfig.playerCarId}
+        mandatoryServiceStop={Boolean(raceConfig.mandatoryServiceStop)}
+        muted={muted}
+        touchControlsActive={touchControlsActive}
+        touchSteerStyle={gameSettings.touchSteerStyle}
+        isAiRaceSession={isAiRaceSession}
+        spectatorCameraMode={spectatorCameraMode}
+        showControlsBriefing={gameSettings.showControlsBriefing}
+        briefingDismissed={briefingDismissed}
+        specialLabel={playerSpecial.specialType !== 'none' ? playerSpecial.specialLabel : undefined}
+        mfdPage={mfdPage}
+        onDismissBriefing={() => {
+          markBriefingDismissed();
+          setBriefingDismissed(true);
+        }}
+        onCycleMfd={handleCycleMfd}
+        onCycleTcLevel={() => inRaceControlsRef.current?.cycleTcLevel?.()}
+        onTriggerFlashback={() => inRaceControlsRef.current?.triggerFlashback?.()}
+        onOpenPhotoMode={() => inRaceControlsRef.current?.openPhotoMode?.()}
+        onChangePitStrategy={setPitStrategy}
+        onRequestPitStop={(action, nextCompound) =>
+          pitHandlerRef.current ? pitHandlerRef.current(action, nextCompound) : false
+        }
+        onCycleCamera={handleCycleCamera}
+        onToggleSpectatorCameraMode={() => spectateControlsRef.current?.toggleCameraMode()}
+        onCycleSpectatedCar={(dir) => spectateControlsRef.current?.cycleCar(dir)}
+        onSelectSpectatedCar={(carId) => spectateControlsRef.current?.selectCar(carId)}
+        onToggleMute={handleToggleMute}
+        onTogglePause={handleTogglePause}
+        onReturnToTitle={handleReturnToTitle}
+        onCycleErsMode={() => inRaceControlsRef.current?.cycleErsMode()}
+        onAdjustBrakeBalance={(delta) => inRaceControlsRef.current?.adjustBrakeBalance(delta)}
+        onSetAiPaceOrder={(carId, order) => inRaceControlsRef.current?.setAiPaceOrder(carId, order)}
+        onSetAiErsMode={(carId, mode) => inRaceControlsRef.current?.setAiErsMode(carId, mode)}
+        onCallAiOnTrackService={(carId, action, compound) =>
+          inRaceControlsRef.current?.callAiOnTrackService(carId, action, compound)
+        }
+      />
 
       {/* Instant Replay Theater & Photo Mode Studio Overlay */}
       <ReplayAndPhotoOverlay
@@ -1496,19 +1481,20 @@ export default function App() {
                 }
               : undefined
           }
-          replayAvailable={(replayState?.duration ?? 0) > 1 || (hud?.lap ?? 1) > 1 || (hud?.currentLapTime ?? 0) > 1}
-          flashbackAvailable={!room && ((hud?.lap ?? 1) > 1 || (hud?.currentLapTime ?? 0) > 2)}
+          replayAvailable={(replayState?.duration ?? 0) > 1 || (getHudSnapshot()?.lap ?? 1) > 1 || (getHudSnapshot()?.currentLapTime ?? 0) > 1}
+          flashbackAvailable={!room && ((getHudSnapshot()?.lap ?? 1) > 1 || (getHudSnapshot()?.currentLapTime ?? 0) > 2)}
           onOpenSettings={() => setSettingsOpen(true)}
           onReturnToTitle={handleReturnToTitle}
         />
       )}
 
-      <Suspense fallback={null}>
-        {/* Settings Modal (accessible from Title Paddock & Pause Menu) */}
-        {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      <ErrorBoundary fallbackTitle="Modal failed to load" onReset={() => { setSettingsOpen(false); setChangelogOpen(false); }}>
+        <Suspense fallback={null}>
+          {/* Settings Modal (accessible from Title Paddock & Pause Menu) */}
+          {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
 
-        {/* In-Game Changelog & Git Commit History Modal */}
-        {changelogOpen && <ChangelogModal onClose={() => setChangelogOpen(false)} />}
+          {/* In-Game Changelog & Git Commit History Modal */}
+          {changelogOpen && <ChangelogModal onClose={() => setChangelogOpen(false)} />}
 
         {/* Garage Car Setup & BoP Workbench Modal */}
         {carSetupOpen && (
@@ -1523,7 +1509,8 @@ export default function App() {
             }}
           />
         )}
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Post-Race Results Modal (hidden while reviewing Replay Theater) */}
       {phase === 'gameover' && finalSnapshot && !replayState?.active && (

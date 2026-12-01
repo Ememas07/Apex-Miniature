@@ -274,7 +274,10 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
 
   colorblindMode: 'none',
   highContrastHud: false,
-  reducedMotion: false,
+  reducedMotion:
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   subtitleScale: 1.0,
 };
 

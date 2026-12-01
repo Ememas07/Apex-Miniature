@@ -37,15 +37,18 @@ import {
 import {
   computeLiveDeltaSeconds,
   generatePhysicsTargetGhostLap,
+  getWeeklyOnlineEvent,
   GhostSample,
   loadGhostLap,
   recordDailyChallengeLap,
+  recordWeeklyEventLap,
   resolveGhostTargetLapTime,
   sampleRecordedGhostAtTime,
   sampleTargetGhostAtTime,
   saveGhostLap,
   savePersonalRecordLap,
   StoredGhostLap,
+  uploadVerifiedGhostLap,
 } from '../game/records';
 import { RaceReplayRecorder } from '../game/replay';
 import {
@@ -416,6 +419,7 @@ export class RaceSimulationEngine {
   public qualiGridPos: number | null = null;
   public finishEmitted = false;
   public lastHudTime = 0;
+  private smoothedSimStepMs = 0;
   public lastTelemetryTime = 0;
   public worldVersion = 0;
 
@@ -1081,6 +1085,7 @@ export class RaceSimulationEngine {
     replayActive: boolean,
     spectatorCameraMode?: SpectatorCameraMode,
   ): SimStepResult {
+    const stepStartMs = typeof performance !== 'undefined' ? performance.now() : nowMs;
     const audioEvents: SimAudioEvent[] = [];
     const rumbleEvents: SimRumbleEvent[] = [];
     let ghostPose: GhostCarPose = { visible: false, x: 0, y: 0, z: 0, heading: 0, pitch: 0, roll: 0 };
@@ -1558,6 +1563,12 @@ export class RaceSimulationEngine {
       (isAiRaceHud ? this.cars.find((c) => c.id === this.spectatedCarId) ?? this.cars[0] ?? null : null);
 
     if ((activePhase === 'playing' || activePhase === 'qualifying') && hudFocusCar && nowMs - this.lastHudTime > 80) {
+      const elapsedStepMs =
+        typeof performance !== 'undefined' ? Math.max(0, performance.now() - stepStartMs) : 0;
+      this.smoothedSimStepMs =
+        this.smoothedSimStepMs > 0
+          ? this.smoothedSimStepMs * 0.85 + elapsedStepMs * 0.15
+          : elapsedStepMs;
       this.lastHudTime = nowMs;
       hudSnapshot = this.buildHudSnapshot(
         hudFocusCar,
@@ -1670,6 +1681,23 @@ export class RaceSimulationEngine {
           samples: this.currentLapGhostSamples,
         };
         saveGhostLap(newGhost);
+        if (isCleanLap) {
+          const weekly = getWeeklyOnlineEvent();
+          const isWeeklyMatch =
+            weekly.trackId === this.compiledTrack.spec.id && weekly.carId === playerCar.carSpec.id;
+          if (isWeeklyMatch) {
+            recordWeeklyEventLap(weekly.weekKey, playerCar.lastLapTime, this.playerTopSpeedKmh);
+          }
+          void uploadVerifiedGhostLap({
+            trackId: this.compiledTrack.spec.id,
+            classId: playerCar.carSpec.classId,
+            carId: playerCar.carSpec.id,
+            driverName: playerCar.name || 'Player',
+            lapTimeSeconds: playerCar.lastLapTime,
+            samples: newGhost.samples,
+            eventId: isWeeklyMatch ? weekly.eventId : undefined,
+          });
+        }
         this.ghostLap = newGhost;
         if (
           (ctx.raceConfig.ghostMode ??
@@ -2024,6 +2052,8 @@ export class RaceSimulationEngine {
       mecachromeWarning: Boolean(hudFocusCar.mecachromeActive),
       mecachromeRemaining: Number((hudFocusCar.mecachromeTimer ?? 0).toFixed(1)),
       fps: Math.round(fpsSmoothed),
+      simStepMs: Number(this.smoothedSimStepMs.toFixed(2)),
+      workerActive: this.workerBridge.isActive(this.workerRequested) && ctx.roomPeers.length <= 1,
       timeOfDayHours: this.timeOfDayHours,
       lapPositionHistory: [...this.lapPositionHistory],
       replayAvailable: this.replayRecorder.hasFrames(),

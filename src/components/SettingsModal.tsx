@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Cloud,
+  Download,
   Eye,
   Gamepad2,
   Gauge,
+  Globe,
   Hand,
   Keyboard,
   Monitor,
@@ -11,10 +14,19 @@ import {
   RotateCcw,
   Settings,
   Sliders,
+  Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { LOCALE_LABELS, LocaleId, useI18n } from '../game/i18n';
+import {
+  exportSaveBundle,
+  getSavedCloudSyncCode,
+  importSaveBundle,
+  pullSaveFromCloud,
+  pushSaveToCloud,
+} from '../game/storage';
 import {
   applyGraphicsPreset,
   applyWheelPreset,
@@ -170,6 +182,9 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
       return false;
     }
   });
+  const { locale, setLocale } = useI18n();
+  const [syncCodeInput, setSyncCodeInput] = useState<string>(() => getSavedCloudSyncCode());
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -1276,6 +1291,119 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     onChange={(v) => patch({ reducedMotion: v })}
                   />
                 </div>
+              </section>
+
+              <section className="rounded-xl bg-white/[0.04] border border-white/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-sky-300">
+                    <Globe className="w-3.5 h-3.5" />
+                    Interface Language
+                  </div>
+                  <div className="flex gap-1.5">
+                    {(['en', 'es', 'ca'] as LocaleId[]).map((loc) => (
+                      <button
+                        key={loc}
+                        type="button"
+                        onClick={() => setLocale(loc)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          locale === loc
+                            ? 'bg-sky-500/25 border-sky-400/60 text-sky-200'
+                            : 'bg-white/5 border-white/10 text-white/65 hover:text-white'
+                        }`}
+                      >
+                        {LOCALE_LABELS[loc]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <section className="rounded-xl bg-white/[0.04] border border-white/10 p-4 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-emerald-300">
+                  <Cloud className="w-3.5 h-3.5" />
+                  Save Data Backup &amp; Cloud Sync
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const bundle = exportSaveBundle();
+                      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `apex-miniature-save-${new Date().toISOString().slice(0, 10)}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setSyncStatus('Exported local save backup.');
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void pushSaveToCloud(syncCodeInput || undefined).then((r) => {
+                        if (r.ok && r.syncCode) {
+                          setSyncCodeInput(r.syncCode);
+                          setSyncStatus(`Uploaded! Sync Code: ${r.syncCode}`);
+                        } else {
+                          setSyncStatus(r.error || 'Upload failed.');
+                        }
+                      });
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-bold text-emerald-200"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Push Cloud Save
+                  </button>
+                  <input
+                    type="text"
+                    value={syncCodeInput}
+                    onChange={(e) => setSyncCodeInput(e.target.value.toUpperCase())}
+                    placeholder="APXS-XXXX-XXXX"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-white w-36"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void pullSaveFromCloud(syncCodeInput).then((r) => {
+                        setSyncStatus(
+                          r.ok
+                            ? `Restored ${r.importedCount} save entries. Reload to apply all.`
+                            : r.error || 'Restore failed.',
+                        );
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-bold text-sky-200"
+                  >
+                    Pull Cloud Save
+                  </button>
+                  <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-white cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    Import JSON
+                    <input
+                      type="file"
+                      accept="application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        void file.text().then((txt) => {
+                          const r = importSaveBundle(txt);
+                          setSyncStatus(
+                            r.ok
+                              ? `Imported ${r.importedCount} save entries.`
+                              : r.error || 'Import failed.',
+                          );
+                        });
+                      }}
+                    />
+                  </label>
+                </div>
+                {syncStatus && <div className="text-[11px] font-mono text-amber-300">{syncStatus}</div>}
               </section>
 
               <section className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-4 flex flex-wrap items-center justify-between gap-3">

@@ -1,3 +1,10 @@
+/**
+ * Pure Headless-Safe Audio DSP & Acoustic Profile Module (src/game/audio.ts)
+ * Architecture boundary: Contains deterministic synthesis math, engine acoustic profiles,
+ * harmonic curves, and APXSND: preset codecs with zero DOM/AudioContext dependencies
+ * (safe to import in Node tests and workers). Browser Web Audio graph, 3D HRTF panners,
+ * and mixer runtime live in src/three/audioEngine.ts.
+ */
 import { CarClassId, CarSpec, SoundProfileId } from './types';
 
 export type AcousticProfileType =

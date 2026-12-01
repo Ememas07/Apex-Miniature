@@ -2,11 +2,31 @@
 
 @custom-variant short (@media (max-height: 520px));
 
+@font-face {
+  font-family: 'Oxanium Fallback';
+  src: local('Segoe UI'), local('Arial');
+  size-adjust: 102%;
+  ascent-override: 95%;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans Fallback';
+  src: local('Segoe UI'), local('Arial');
+  size-adjust: 100%;
+  ascent-override: 96%;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Fallback';
+  src: local('Consolas'), local('Courier New');
+  size-adjust: 100%;
+}
+
 @layer base {
   :root {
-    --font-display: 'Oxanium', ui-sans-serif, system-ui, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-display: 'Oxanium', 'Oxanium Fallback', ui-sans-serif, system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'JetBrains Mono Fallback', ui-monospace, monospace;
   }
 
   html, body, #root {
@@ -145,5 +165,13 @@
 }
 .custom-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 

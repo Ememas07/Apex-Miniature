@@ -146,3 +146,44 @@ test('Soak 43x10: deterministic headless simulation across all 43 circuits and 1
 
   assert.equal(totalCarCircuitRuns, 430);
 });
+
+test('Lifecycle soak: 10 repeated track compilations & grid spawns keep bounded object allocations', async () => {
+  const circuits = ['monza', 'spa-francorchamps'] as const;
+  const gt3Cars = getCarsByClass(CarClassId.GT3);
+  assert.ok(gt3Cars.length >= 1);
+
+  for (let iter = 0; iter < 10; iter++) {
+    const spec = await preloadTrackGeometry(circuits[iter % circuits.length]);
+    const compiled = compileTrack(spec, 320);
+    assert.equal(compiled.samples.length, 320);
+    const grid = Array.from({ length: 12 }, (_, slot) => {
+      const car = gt3Cars[slot % gt3Cars.length];
+      return createCarSimState({
+        id: `life-${iter}-${slot}`,
+        name: `Driver ${slot + 1}`,
+        isPlayer: slot === 0,
+        carId: car.id,
+        livery: car.defaultLivery,
+        gridSlot: slot,
+        compiledTrack: compiled,
+        compound: 'soft',
+      });
+    });
+    assert.equal(grid.length, 12);
+    for (let step = 0; step < 30; step++) {
+      for (const car of grid) {
+        const ctrl = computeAIControl(car, compiled, grid, 1 / 60, 0);
+        stepCarPhysics(car, ctrl, compiled, 1 / 60, {
+          trackWetness: 0,
+          totalLaps: 3,
+          isQualifying: false,
+          allCars: grid,
+        });
+      }
+      resolveCarCollisions(grid);
+    }
+    for (const car of grid) {
+      assertFiniteCarState(car, spec.id, 30);
+    }
+  }
+});

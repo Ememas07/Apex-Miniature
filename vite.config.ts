@@ -51,8 +51,8 @@ function scanLowPolyCars(modelsDir: string): LowPolyCarManifestEntry[] {
     cars.push({
       id: dir.name.toLowerCase().replace(/_/g, '-'),
       folder: dir.name,
-      obj: objFile,
-      mtl: mtlFile,
+      obj: glbFile ? null : objFile,
+      mtl: glbFile ? null : mtlFile,
       glb: glbFile,
     });
   }
@@ -119,7 +119,10 @@ function serveLowPolyCarsPlugin(): Plugin {
         const srcFolder = path.join(modelsDir, car.folder);
         const dstFolder = path.join(distModelsDir, car.folder);
         fs.mkdirSync(dstFolder, { recursive: true });
-        for (const file of [car.obj, car.mtl, car.glb].filter((f): f is string => Boolean(f))) {
+        const filesToCopy = car.glb
+          ? [car.glb]
+          : [car.obj, car.mtl].filter((f): f is string => Boolean(f));
+        for (const file of filesToCopy) {
           const srcFile = path.join(srcFolder, file);
           if (fs.existsSync(srcFile)) {
             fs.copyFileSync(srcFile, path.join(dstFolder, file));
@@ -237,9 +240,9 @@ export default defineConfig(() => {
       servePolicyBinariesManifestPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['icon.svg', 'og-card.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: '/',
+          id: './',
           name: 'Apex Miniature',
           short_name: 'Apex Mini',
           description: '3D die-cast miniature sim-cade motorsport game with multi-class endurance racing, F1 eras, custom tracks, liveries, and multiplayer.',
@@ -247,8 +250,8 @@ export default defineConfig(() => {
           background_color: '#0b0e13',
           display: 'standalone',
           orientation: 'landscape',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -276,12 +279,24 @@ export default defineConfig(() => {
           globIgnores: ['**/models/**'],
           runtimeCaching: [
             {
+              urlPattern: /\/models\/policies\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'apex-policies-cache',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
               urlPattern: /\/models\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'apex-models-cache',
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: { statuses: [0, 200] },
@@ -301,11 +316,28 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.PWA_DEV === '1',
           type: 'module',
         },
       }),
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/three')) return 'vendor-three';
+            if (
+              id.includes('node_modules/react') ||
+              id.includes('node_modules/motion') ||
+              id.includes('node_modules/lucide-react')
+            ) {
+              return 'vendor-ui';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -12,6 +13,12 @@ import {
   normalizePlaylist,
   resolveNextPlaylistIndex,
 } from './src/game/multiplayer';
+import {
+  CloudSaveRecord,
+  VerifiedGhostEntry,
+  sanitizeLiveryConfig,
+  validateGhostTrace,
+} from './src/shared/protocol';
 import {
   CommunityTrackEntry,
   STARTER_TEMPLATES,
@@ -81,22 +88,106 @@ interface TrackedSocket extends WebSocket {
 const rooms = new Map<string, RoomRecord>();
 const ROOM_IDLE_TTL_MS = 45 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const MAX_ROOMS = Math.max(10, Number(process.env.MAX_ROOMS || 100));
+const MAX_ROOMS_PER_IP = Math.max(2, Number(process.env.MAX_ROOMS_PER_IP || 8));
 
-const AUDIT_DIR = path.resolve(__dirname, 'audit');
-const LEADERBOARD_FILE = path.join(AUDIT_DIR, 'mp_leaderboard.json');
-const COMMUNITY_TRACKS_FILE = path.join(AUDIT_DIR, 'community_tracks.json');
+const LEGACY_AUDIT_DIR = path.resolve(__dirname, 'audit');
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const LEADERBOARD_FILE = path.join(DATA_DIR, 'mp_leaderboard.json');
+const COMMUNITY_TRACKS_FILE = path.join(DATA_DIR, 'community_tracks.json');
+const RATINGS_FILE = path.join(DATA_DIR, 'player_ratings.json');
+const GHOSTS_FILE = path.join(DATA_DIR, 'server_ghosts.json');
+const CLOUD_SAVES_FILE = path.join(DATA_DIR, 'cloud_saves.json');
+
+interface PlayerRatingRecord {
+  elo: number;
+  safetyRating: number;
+  updatedAt: number;
+}
 
 const leaderboardEntries: ServerLeaderboardEntry[] = [];
 const communityTracks = new Map<string, CommunityTrackEntry>();
 const trackUpvoters = new Map<string, Set<string>>();
+const playerRatings = new Map<string, PlayerRatingRecord>();
+const verifiedGhosts = new Map<string, VerifiedGhostEntry[]>(); // key: `${trackId}::${classId}`
+const cloudSaves = new Map<string, CloudSaveRecord>();
+const roomCreatorIp = new Map<string, string>(); // roomCode -> ipHash
 
-function ensureAuditDir() {
-  if (!fs.existsSync(AUDIT_DIR)) {
-    fs.mkdirSync(AUDIT_DIR, { recursive: true });
+const pendingWrites = new Map<string, { timer: NodeJS.Timeout; serialize: () => string }>();
+
+function hashKey(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex').slice(0, 24);
+}
+
+function getClientIp(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+  return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }
 
+function seedFromLegacyAudit(filename: string, destPath: string) {
+  if (fs.existsSync(destPath)) return;
+  const legacyPath = path.join(LEGACY_AUDIT_DIR, filename);
+  if (!fs.existsSync(legacyPath)) return;
+  try {
+    ensureDataDir();
+    fs.copyFileSync(legacyPath, destPath);
+  } catch {
+    // ignore seed errors
+  }
+}
+
+function scheduleStoreWrite(filePath: string, serialize: () => string, delayMs = 400) {
+  const existing = pendingWrites.get(filePath);
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    pendingWrites.delete(filePath);
+    const payload = serialize();
+    const tmpPath = `${filePath}.tmp`;
+    void fs.promises
+      .mkdir(DATA_DIR, { recursive: true })
+      .then(() => fs.promises.writeFile(tmpPath, payload, 'utf-8'))
+      .then(() => fs.promises.rename(tmpPath, filePath))
+      .catch(() => {
+        // ignore disk errors
+      });
+  }, delayMs);
+  timer.unref?.();
+  pendingWrites.set(filePath, { timer, serialize });
+}
+
+function flushAllPendingWritesSync() {
+  for (const [filePath, entry] of pendingWrites.entries()) {
+    clearTimeout(entry.timer);
+    pendingWrites.delete(filePath);
+    try {
+      ensureDataDir();
+      const tmpPath = `${filePath}.tmp`;
+      fs.writeFileSync(tmpPath, entry.serialize(), 'utf-8');
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      // ignore shutdown disk errors
+    }
+  }
+}
+
+process.once('SIGINT', () => {
+  flushAllPendingWritesSync();
+  process.exit(0);
+});
+process.once('SIGTERM', () => {
+  flushAllPendingWritesSync();
+  process.exit(0);
+});
+
 function loadServerStores() {
+  seedFromLegacyAudit('mp_leaderboard.json', LEADERBOARD_FILE);
+  seedFromLegacyAudit('community_tracks.json', COMMUNITY_TRACKS_FILE);
+
   try {
     if (fs.existsSync(LEADERBOARD_FILE)) {
       const raw = JSON.parse(fs.readFileSync(LEADERBOARD_FILE, 'utf-8'));
@@ -125,6 +216,49 @@ function loadServerStores() {
     }
   } catch {
     // ignore corrupt/unavailable community tracks file
+  }
+
+  try {
+    if (fs.existsSync(RATINGS_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(RATINGS_FILE, 'utf-8')) as Record<string, PlayerRatingRecord>;
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (v && Number.isFinite(v.elo) && Number.isFinite(v.safetyRating)) {
+            playerRatings.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt ratings file
+  }
+
+  try {
+    if (fs.existsSync(GHOSTS_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(GHOSTS_FILE, 'utf-8')) as Record<string, VerifiedGhostEntry[]>;
+      if (raw && typeof raw === 'object') {
+        for (const [k, list] of Object.entries(raw)) {
+          if (Array.isArray(list)) verifiedGhosts.set(k, list.slice(0, 10));
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt ghosts file
+  }
+
+  try {
+    if (fs.existsSync(CLOUD_SAVES_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(CLOUD_SAVES_FILE, 'utf-8')) as Record<string, CloudSaveRecord>;
+      if (raw && typeof raw === 'object') {
+        for (const [k, rec] of Object.entries(raw)) {
+          if (rec && typeof rec.syncCode === 'string' && rec.bundle && typeof rec.bundle === 'object') {
+            cloudSaves.set(k, rec);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cloud saves file
   }
 
   if (communityTracks.size === 0) {
@@ -161,25 +295,44 @@ function loadServerStores() {
 }
 
 function saveLeaderboardStore() {
-  try {
-    ensureAuditDir();
-    fs.writeFileSync(LEADERBOARD_FILE, JSON.stringify(leaderboardEntries.slice(0, 300), null, 2), 'utf-8');
-  } catch {
-    // ignore disk errors
-  }
+  scheduleStoreWrite(LEADERBOARD_FILE, () => JSON.stringify(leaderboardEntries.slice(0, 500), null, 2));
 }
 
 function saveCommunityTracksStore() {
-  try {
-    ensureAuditDir();
-    fs.writeFileSync(
-      COMMUNITY_TRACKS_FILE,
-      JSON.stringify(Array.from(communityTracks.values()), null, 2),
-      'utf-8',
-    );
-  } catch {
-    // ignore disk errors
-  }
+  scheduleStoreWrite(COMMUNITY_TRACKS_FILE, () =>
+    JSON.stringify(Array.from(communityTracks.values()), null, 2),
+  );
+}
+
+function saveRatingsStore() {
+  scheduleStoreWrite(RATINGS_FILE, () => JSON.stringify(Object.fromEntries(playerRatings.entries()), null, 2));
+}
+
+function saveGhostsStore() {
+  scheduleStoreWrite(GHOSTS_FILE, () => JSON.stringify(Object.fromEntries(verifiedGhosts.entries()), null, 2));
+}
+
+function saveCloudSavesStore() {
+  scheduleStoreWrite(CLOUD_SAVES_FILE, () => JSON.stringify(Object.fromEntries(cloudSaves.entries()), null, 2));
+}
+
+function getServerRatingForToken(sessionToken?: string): { elo: number; safetyRating: number } {
+  if (!sessionToken) return { elo: 1200, safetyRating: 80 };
+  const key = hashKey(sessionToken);
+  const existing = playerRatings.get(key);
+  if (existing) return { elo: existing.elo, safetyRating: existing.safetyRating };
+  return { elo: 1200, safetyRating: 80 };
+}
+
+function saveServerRatingForToken(sessionToken: string | undefined, elo: number, safetyRating: number) {
+  if (!sessionToken) return;
+  const key = hashKey(sessionToken);
+  playerRatings.set(key, {
+    elo: Math.max(400, Math.min(3500, Math.round(elo))),
+    safetyRating: Math.max(0, Math.min(100, Math.round(safetyRating))),
+    updatedAt: Date.now(),
+  });
+  saveRatingsStore();
 }
 
 loadServerStores();
@@ -224,9 +377,18 @@ function resolveServerTrackLength(
   return 1500;
 }
 
-function getTrackLeaderboard(trackId?: string, classId?: string): ServerLeaderboardEntry[] {
+function getTrackLeaderboard(
+  trackId?: string,
+  classId?: string,
+  eventId?: string,
+): ServerLeaderboardEntry[] {
   return leaderboardEntries
-    .filter((e) => (!trackId || e.trackId === trackId) && (!classId || e.classId === classId))
+    .filter(
+      (e) =>
+        (!trackId || e.trackId === trackId) &&
+        (!classId || e.classId === classId) &&
+        (!eventId || e.eventId === eventId),
+    )
     .sort((a, b) => a.lapTimeSeconds - b.lapTimeSeconds)
     .slice(0, 50);
 }
@@ -240,7 +402,8 @@ function recordValidatedFastestLap(entry: ServerLeaderboardEntry): { accepted: b
     (e) =>
       e.trackId === entry.trackId &&
       e.peerId === entry.peerId &&
-      (e.classId || '') === (entry.classId || ''),
+      (e.classId || '') === (entry.classId || '') &&
+      (e.eventId || '') === (entry.eventId || ''),
   );
   if (existingIdx >= 0) {
     if (entry.lapTimeSeconds < leaderboardEntries[existingIdx].lapTimeSeconds) {
@@ -250,11 +413,36 @@ function recordValidatedFastestLap(entry: ServerLeaderboardEntry): { accepted: b
     leaderboardEntries.push(entry);
   }
   leaderboardEntries.sort((a, b) => a.lapTimeSeconds - b.lapTimeSeconds);
-  if (leaderboardEntries.length > 300) {
-    leaderboardEntries.length = 300;
+  if (leaderboardEntries.length > 500) {
+    leaderboardEntries.length = 500;
   }
   saveLeaderboardStore();
   return { accepted: true, minValidSeconds };
+}
+
+function storeVerifiedGhost(ghost: VerifiedGhostEntry) {
+  const key = `${ghost.trackId}::${ghost.classId}`;
+  const list = verifiedGhosts.get(key) ?? [];
+  const next = list.filter((g) => g.id !== ghost.id);
+  next.push(ghost);
+  next.sort((a, b) => a.lapTimeSeconds - b.lapTimeSeconds);
+  verifiedGhosts.set(key, next.slice(0, 10));
+  saveGhostsStore();
+}
+
+function getBuiltInTrackLength(trackId: string): number | null {
+  const builtIn = getTrackById(trackId);
+  if (builtIn && builtIn.id === trackId) {
+    try {
+      const compiled = compileTrack(builtIn);
+      if (Number.isFinite(compiled.totalLength) && compiled.totalLength >= 200) {
+        return compiled.totalLength;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 const VALID_SCENERY_THEMES: readonly SceneryTheme[] = [
@@ -361,9 +549,8 @@ function isValidTelemetryData(data: unknown): boolean {
   return true;
 }
 
-function serializeRoom(room: RoomRecord) {
-  const cfg = room.config as Record<string, unknown>;
-  const peersList = Array.from(room.peers.values()).map((p) => ({
+function serializePeer(p: PeerRecord) {
+  return {
     peerId: p.peerId,
     name: p.name,
     carId: p.carId,
@@ -375,7 +562,12 @@ function serializeRoom(room: RoomRecord) {
     pingMs: p.pingMs,
     eloRating: p.elo,
     safetyRating: p.safetyRating,
-  }));
+  };
+}
+
+function serializeRoom(room: RoomRecord) {
+  const cfg = room.config as Record<string, unknown>;
+  const peersList = Array.from(room.peers.values()).map(serializePeer);
   const players: Record<string, typeof peersList[0]> = {};
   for (const p of peersList) {
     players[p.peerId] = p;
@@ -454,16 +646,75 @@ function pushSystemChat(room: RoomRecord, text: string) {
   broadcastRoom(room, { type: 'room:chat', message: entry });
 }
 
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://marc-mas.ddns.net',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  ...(process.env.CORS_ORIGINS
+    ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+    : []),
+]);
+
+function isAllowedOrigin(origin: string): boolean {
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+}
+
+function createHttpRateLimiter(maxTokens: number, refillPerSec: number) {
+  const buckets = new Map<string, { tokens: number; lastMs: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const key = hashKey(getClientIp(req));
+    const now = Date.now();
+    const cur = buckets.get(key) ?? { tokens: maxTokens, lastMs: now };
+    const dtSec = Math.max(0, (now - cur.lastMs) / 1000);
+    cur.tokens = Math.min(maxTokens, cur.tokens + dtSec * refillPerSec);
+    cur.lastMs = now;
+    if (cur.tokens < 1) {
+      buckets.set(key, cur);
+      res.status(429).json({ error: 'Too many requests. Please slow down.' });
+      return;
+    }
+    cur.tokens -= 1;
+    buckets.set(key, cur);
+    if (buckets.size > 5000) {
+      for (const [k, v] of buckets.entries()) {
+        if (now - v.lastMs > 120_000) buckets.delete(k);
+      }
+    }
+    next();
+  };
+}
+
 async function startServer() {
   const app = express();
-  app.set('trust proxy', true);
-  app.use((_req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  const trustProxyVal = process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) : 1;
+  app.set('trust proxy', Number.isFinite(trustProxyVal) ? trustProxyVal : 1);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      if (isAllowedOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      } else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+        res.status(403).json({ error: 'Origin not allowed' });
+        return;
+      }
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   });
-  app.use(express.json({ limit: '50mb' }));
+  const generalRateLimit = createHttpRateLimiter(120, 20);
+  const mutationRateLimit = createHttpRateLimiter(30, 1.5);
+  const largeJsonParser = express.json({ limit: '1mb' });
+
+  app.use('/api', generalRateLimit);
+  app.use('/Apex-Miniature/api', generalRateLimit);
+  app.use(express.json({ limit: '256kb' }));
 
   app.get(['/api/health', '/Apex-Miniature/api/health'], (_req, res) => {
     res.json({ ok: true, activeRooms: rooms.size });
@@ -490,27 +741,63 @@ async function startServer() {
   app.get(['/api/leaderboard', '/Apex-Miniature/api/leaderboard'], (req, res) => {
     const trackId = typeof req.query.trackId === 'string' ? sanitizeText(req.query.trackId, 64) : undefined;
     const classId = typeof req.query.classId === 'string' ? sanitizeText(req.query.classId, 24) : undefined;
-    res.json({ entries: getTrackLeaderboard(trackId, classId) });
+    const eventId = typeof req.query.eventId === 'string' ? sanitizeText(req.query.eventId, 40) : undefined;
+    res.json({ entries: getTrackLeaderboard(trackId, classId, eventId) });
   });
 
-  app.post(['/api/leaderboard', '/Apex-Miniature/api/leaderboard'], (req, res) => {
+  app.post(['/api/leaderboard', '/Apex-Miniature/api/leaderboard'], mutationRateLimit, largeJsonParser, (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
     const trackId = sanitizeText(body.trackId, 64) || 'monza';
+    const eventId = typeof body.eventId === 'string' ? sanitizeText(body.eventId, 40) || undefined : undefined;
     const elapsed = Number(body.elapsed ?? body.lapTimeSeconds);
-    const trackLength = resolveServerTrackLength(
-      trackId,
-      body.customTrack,
-      Number.isFinite(Number(body.trackLength)) ? Number(body.trackLength) : undefined,
-    );
+    const hasCustomTrack = isValidTrackSpecObject(body.customTrack);
+    const builtInLength = !hasCustomTrack ? getBuiltInTrackLength(trackId) : null;
+    const clientTrackLength = Number.isFinite(Number(body.trackLength)) ? Number(body.trackLength) : undefined;
+
+    if (
+      builtInLength !== null &&
+      clientTrackLength !== undefined &&
+      Math.abs(clientTrackLength - builtInLength) / builtInLength > 0.08
+    ) {
+      res.status(400).json({
+        error: `Submitted trackLength (${Math.round(clientTrackLength)}m) does not match official ${trackId} length (${Math.round(builtInLength)}m).`,
+        code: 'INVALID_TRACK_LENGTH',
+      });
+      return;
+    }
+
+    const trackLength =
+      builtInLength ??
+      resolveServerTrackLength(trackId, body.customTrack, clientTrackLength);
+
+    let verifiedGhost = false;
+    let validatedGhostSamples: ReturnType<typeof validateGhostTrace>['samples'];
+    if (body.ghostSamples !== undefined) {
+      const ghostCheck = validateGhostTrace(body.ghostSamples, elapsed, trackLength);
+      if (!ghostCheck.ok || !ghostCheck.samples) {
+        res.status(400).json({ error: ghostCheck.reason || 'Invalid ghost trace.' });
+        return;
+      }
+      verifiedGhost = true;
+      validatedGhostSamples = ghostCheck.samples;
+    }
+
+    const classId = sanitizeText(body.classId, 24) || 'HYPERCAR_GTP';
+    const driverName = sanitizeText(body.driverName, 24) || 'Driver';
+    const carId = sanitizeText(body.carId, 48) || 'ferrari-499p';
+    const peerId = sanitizeText(body.peerId, 32) || `anon-${Math.random().toString(36).slice(2, 8)}`;
+
     const entry: ServerLeaderboardEntry = {
       trackId,
-      classId: sanitizeText(body.classId, 24) || 'HYPERCAR_GTP',
-      peerId: sanitizeText(body.peerId, 32) || `anon-${Math.random().toString(36).slice(2, 8)}`,
-      driverName: sanitizeText(body.driverName, 24) || 'Driver',
-      carId: sanitizeText(body.carId, 48) || 'ferrari-499p',
+      classId,
+      eventId,
+      peerId,
+      driverName,
+      carId,
       lapTimeSeconds: elapsed,
       trackLengthMeters: Math.round(trackLength),
       recordedAt: Date.now(),
+      verifiedGhost,
     };
     const result = recordValidatedFastestLap(entry);
     if (!result.accepted) {
@@ -520,7 +807,86 @@ async function startServer() {
       });
       return;
     }
-    res.status(201).json({ success: true, entry, entries: getTrackLeaderboard(trackId) });
+
+    if (verifiedGhost && validatedGhostSamples) {
+      storeVerifiedGhost({
+        id: `${peerId}-${carId}`,
+        trackId,
+        classId,
+        carId,
+        driverName,
+        lapTimeSeconds: elapsed,
+        recordedAt: entry.recordedAt,
+        samples: validatedGhostSamples,
+      });
+    }
+
+    res.status(201).json({ success: true, entry, entries: getTrackLeaderboard(trackId, undefined, eventId) });
+  });
+
+  app.get(['/api/ghosts', '/Apex-Miniature/api/ghosts'], (req, res) => {
+    const trackId = typeof req.query.trackId === 'string' ? sanitizeText(req.query.trackId, 64) : '';
+    const classId = typeof req.query.classId === 'string' ? sanitizeText(req.query.classId, 24) : '';
+    const out: VerifiedGhostEntry[] = [];
+    for (const [key, list] of verifiedGhosts.entries()) {
+      const [tId, cId] = key.split('::');
+      if (trackId && tId !== trackId) continue;
+      if (classId && cId !== classId) continue;
+      out.push(...list);
+    }
+    out.sort((a, b) => a.lapTimeSeconds - b.lapTimeSeconds);
+    res.json({ ghosts: out.slice(0, 10) });
+  });
+
+  app.post(['/api/saves', '/Apex-Miniature/api/saves'], mutationRateLimit, largeJsonParser, (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const bundle = body.bundle;
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+      res.status(400).json({ error: 'Invalid save bundle' });
+      return;
+    }
+    const keys = Object.keys(bundle as Record<string, unknown>);
+    if (keys.length === 0 || keys.length > 40) {
+      res.status(400).json({ error: 'Save bundle key count out of bounds' });
+      return;
+    }
+    const serialized = JSON.stringify(bundle);
+    if (serialized.length > 450_000) {
+      res.status(413).json({ error: 'Save bundle exceeds 450 KB limit' });
+      return;
+    }
+    const requestedCode =
+      typeof body.syncCode === 'string'
+        ? body.syncCode.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16)
+        : '';
+    const syncCode =
+      requestedCode && /^APXS-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(requestedCode)
+        ? requestedCode
+        : `APXS-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const record: CloudSaveRecord = {
+      syncCode,
+      updatedAt: Date.now(),
+      bundle: bundle as Record<string, unknown>,
+    };
+    cloudSaves.set(syncCode, record);
+    if (cloudSaves.size > 500) {
+      const oldest = Array.from(cloudSaves.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      for (let i = 0; i < oldest.length - 500; i++) {
+        cloudSaves.delete(oldest[i][0]);
+      }
+    }
+    saveCloudSavesStore();
+    res.status(201).json({ success: true, syncCode, updatedAt: record.updatedAt });
+  });
+
+  app.get(['/api/saves/:code', '/Apex-Miniature/api/saves/:code'], (req, res) => {
+    const code = sanitizeText(req.params.code, 16).toUpperCase();
+    const record = cloudSaves.get(code);
+    if (!record) {
+      res.status(404).json({ error: 'Cloud save not found' });
+      return;
+    }
+    res.json({ success: true, ...record });
   });
 
   app.get(['/api/tracks', '/Apex-Miniature/api/tracks'], (req, res) => {
@@ -554,7 +920,7 @@ async function startServer() {
     res.json({ track: entry });
   });
 
-  app.post(['/api/tracks', '/Apex-Miniature/api/tracks'], (req, res) => {
+  app.post(['/api/tracks', '/Apex-Miniature/api/tracks'], mutationRateLimit, largeJsonParser, (req, res) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
       const rawTrack = (body.track && typeof body.track === 'object' ? body.track : body) as Record<string, unknown>;
@@ -658,7 +1024,7 @@ async function startServer() {
     }
   });
 
-  app.post(['/api/tracks/:id/upvote', '/Apex-Miniature/api/tracks/:id/upvote'], (req, res) => {
+  app.post(['/api/tracks/:id/upvote', '/Apex-Miniature/api/tracks/:id/upvote'], mutationRateLimit, (req, res) => {
     const id = sanitizeText(req.params.id, 64);
     const entry = communityTracks.get(id);
     if (!entry) {
@@ -667,24 +1033,28 @@ async function startServer() {
     }
     const body = (req.body || {}) as Record<string, unknown>;
     const voterId = sanitizeText(body.voterId, 64);
-    if (voterId) {
-      let voters = trackUpvoters.get(id);
-      if (!voters) {
-        voters = new Set();
-        trackUpvoters.set(id, voters);
-      }
-      if (!voters.has(voterId)) {
-        voters.add(voterId);
-        entry.upvotes += 1;
-        entry.updatedAt = Date.now();
-        saveCommunityTracksStore();
-      }
+    if (!voterId || voterId.length < 4) {
+      res.status(400).json({ error: 'A valid voterId is required to upvote.' });
+      return;
+    }
+    const ipKey = `ip:${hashKey(`${getClientIp(req)}:${id}`)}`;
+    const voterKey = `id:${voterId}`;
+    let voters = trackUpvoters.get(id);
+    if (!voters) {
+      voters = new Set();
+      trackUpvoters.set(id, voters);
+    }
+    let alreadyVoted = false;
+    if (voters.has(voterKey) || voters.has(ipKey)) {
+      alreadyVoted = true;
     } else {
+      voters.add(voterKey);
+      voters.add(ipKey);
       entry.upvotes += 1;
       entry.updatedAt = Date.now();
       saveCommunityTracksStore();
     }
-    res.json({ success: true, upvotes: entry.upvotes, track: entry });
+    res.json({ success: true, alreadyVoted, upvotes: entry.upvotes, track: entry });
   });
 
   const server = http.createServer(app);
@@ -735,8 +1105,9 @@ async function startServer() {
     }
   });
 
-  wss.on('connection', (rawWs) => {
+  wss.on('connection', (rawWs, req) => {
     const ws = rawWs as TrackedSocket;
+    const socketIpHash = hashKey(getClientIp(req ?? {}));
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -747,20 +1118,27 @@ async function startServer() {
 
     // Simple per-socket token bucket rate limiters
     let telemetryTokens = 70;
-    let controlTokens = 20;
+    let controlTokens = 24;
+    let chatTokens = 5;
     let lastRefillMs = Date.now();
 
-    const consumeToken = (bucket: 'telemetry' | 'control'): boolean => {
+    const consumeToken = (bucket: 'telemetry' | 'control' | 'chat'): boolean => {
       const now = Date.now();
       const dtSec = Math.max(0, (now - lastRefillMs) / 1000);
       if (dtSec > 0.02) {
         telemetryTokens = Math.min(75, telemetryTokens + dtSec * 65);
-        controlTokens = Math.min(24, controlTokens + dtSec * 12);
+        controlTokens = Math.min(28, controlTokens + dtSec * 14);
+        chatTokens = Math.min(5, chatTokens + dtSec * 1.2);
         lastRefillMs = now;
       }
       if (bucket === 'telemetry') {
         if (telemetryTokens < 1) return false;
         telemetryTokens -= 1;
+        return true;
+      }
+      if (bucket === 'chat') {
+        if (chatTokens < 1) return false;
+        chatTokens -= 1;
         return true;
       }
       if (controlTokens < 1) return false;
@@ -780,6 +1158,7 @@ async function startServer() {
       room.lastActivityAt = Date.now();
       if (room.peers.size === 0) {
         rooms.delete(room.code);
+        roomCreatorIp.delete(room.code);
       } else {
         if (room.hostId === departingPeerId) {
           const nextHost =
@@ -864,12 +1243,30 @@ async function startServer() {
 
       if (type === 'room:create') {
         cleanup();
+        if (rooms.size >= MAX_ROOMS) {
+          ws.send(JSON.stringify({ type: 'room:error', code: 'ROOM_LIMIT', message: 'Server room capacity reached.' }));
+          return;
+        }
+        let ipRoomCount = 0;
+        for (const creator of roomCreatorIp.values()) {
+          if (creator === socketIpHash) ipRoomCount++;
+        }
+        if (ipRoomCount >= MAX_ROOMS_PER_IP) {
+          ws.send(JSON.stringify({ type: 'room:error', code: 'ROOM_LIMIT', message: 'Too many active rooms from your IP.' }));
+          return;
+        }
+        const liveryCheck = sanitizeLiveryConfig(msg.livery);
+        if (!liveryCheck.ok) {
+          ws.send(JSON.stringify({ type: 'room:error', code: 'INVALID_LIVERY', message: 'Invalid or oversized livery payload.' }));
+          return;
+        }
         const code = generateRoomCode();
         const peerId = sanitizeText(msg.peerId, 32) || `p-${Math.random().toString(36).slice(2, 8)}`;
         const sessionToken = sanitizeText(msg.sessionToken, 64) || undefined;
         const hostName = sanitizeText(msg.name, 24) || 'Host Driver';
         const isPublic = msg.isPublic !== false;
         const lobbyName = sanitizeText(msg.lobbyName, 36) || `${hostName}'s Paddock`;
+        const serverRating = getServerRatingForToken(sessionToken);
         const now = Date.now();
         const room: RoomRecord = {
           code,
@@ -894,16 +1291,17 @@ async function startServer() {
           name: hostName,
           carId: sanitizeText(msg.carId, 48) || 'ferrari-499p',
           classId: sanitizeText(msg.classId, 24) || 'HYPERCAR_GTP',
-          livery: msg.livery || {},
+          livery: liveryCheck.livery,
           ready: true,
           isHost: true,
           isSpectator: false,
           pingMs: 0,
-          elo: Number.isFinite(Number(msg.eloRating ?? msg.elo)) ? Math.round(Number(msg.eloRating ?? msg.elo)) : 1200,
-          safetyRating: Number.isFinite(Number(msg.safetyRating)) ? Math.round(Number(msg.safetyRating)) : 80,
+          elo: serverRating.elo,
+          safetyRating: serverRating.safetyRating,
           ws,
         });
         rooms.set(code, room);
+        roomCreatorIp.set(code, socketIpHash);
         joinedRoomCode = code;
         currentPeerId = peerId;
         ws.send(JSON.stringify({ type: 'room:state', room: serializeRoom(room), peerId }));
@@ -915,6 +1313,11 @@ async function startServer() {
         const room = rooms.get(code);
         if (!room) {
           ws.send(JSON.stringify({ type: 'room:error', message: `Room "${code}" not found.` }));
+          return;
+        }
+        const liveryCheck = sanitizeLiveryConfig(msg.livery);
+        if (!liveryCheck.ok) {
+          ws.send(JSON.stringify({ type: 'room:error', code: 'INVALID_LIVERY', message: 'Invalid or oversized livery payload.' }));
           return;
         }
         const peerId = sanitizeText(msg.peerId, 32) || `p-${Math.random().toString(36).slice(2, 8)}`;
@@ -934,6 +1337,7 @@ async function startServer() {
         }
         cleanup();
         const guestName = sanitizeText(msg.name, 24) || 'Guest Driver';
+        const serverRating = getServerRatingForToken(sessionToken);
         // Join-in-progress automatically places joiner as spectator unless room hasn't started
         const wantsSpectator = Boolean(msg.isSpectator) || room.started;
         // Idempotent guard: overwrite existing socket for same peerId
@@ -943,13 +1347,13 @@ async function startServer() {
           name: guestName,
           carId: sanitizeText(msg.carId, 48) || 'porsche-963',
           classId: sanitizeText(msg.classId, 24) || 'HYPERCAR_GTP',
-          livery: msg.livery || {},
+          livery: liveryCheck.livery,
           ready: wantsSpectator,
           isHost: room.hostId === peerId,
           isSpectator: wantsSpectator,
           pingMs: 0,
-          elo: Number.isFinite(Number(msg.eloRating ?? msg.elo)) ? Math.round(Number(msg.eloRating ?? msg.elo)) : 1200,
-          safetyRating: Number.isFinite(Number(msg.safetyRating)) ? Math.round(Number(msg.safetyRating)) : 80,
+          elo: serverRating.elo,
+          safetyRating: serverRating.safetyRating,
           ws,
         });
         room.lastActivityAt = Date.now();
@@ -979,18 +1383,27 @@ async function startServer() {
       } else if (type === 'room:peer_update') {
         const peer = room.peers.get(currentPeerId);
         if (peer) {
+          if (msg.livery !== undefined) {
+            const liveryCheck = sanitizeLiveryConfig(msg.livery);
+            if (!liveryCheck.ok) {
+              ws.send(
+                JSON.stringify({
+                  type: 'room:error',
+                  code: 'INVALID_LIVERY',
+                  message: 'Invalid or oversized livery payload.',
+                }),
+              );
+              return;
+            }
+            peer.livery = liveryCheck.livery;
+          }
           if (msg.carId) peer.carId = sanitizeText(msg.carId, 48);
           if (msg.classId) peer.classId = sanitizeText(msg.classId, 24);
-          if (msg.livery) peer.livery = msg.livery;
           if (typeof msg.ready === 'boolean') peer.ready = msg.ready;
           if (typeof msg.isSpectator === 'boolean' && !room.started) peer.isSpectator = msg.isSpectator;
           if (msg.name) peer.name = sanitizeText(msg.name, 24) || peer.name;
-          const incomingElo = msg.eloRating ?? msg.elo;
-          if (typeof incomingElo === 'number' && Number.isFinite(incomingElo)) peer.elo = Math.round(incomingElo);
-          if (typeof msg.safetyRating === 'number' && Number.isFinite(msg.safetyRating)) {
-            peer.safetyRating = Math.max(0, Math.min(100, Math.round(msg.safetyRating)));
-          }
-          broadcastRoom(room, { type: 'room:state', room: serializeRoom(room) });
+          // Elo & Safety Rating are server-authoritative; client-reported values are ignored.
+          broadcastRoom(room, { type: 'room:peer_delta', peer: serializePeer(peer) });
         }
       } else if (type === 'room:start' && room.hostId === currentPeerId) {
         room.started = true;
@@ -1012,6 +1425,18 @@ async function startServer() {
         advanceRoomTrackOrPlaylist(room);
         broadcastRoom(room, { type: 'room:state', room: serializeRoom(room) });
       } else if (type === 'room:chat') {
+        if (!consumeToken('chat')) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'room:error',
+                code: 'RATE_LIMITED',
+                message: 'Chat rate limit exceeded. Please wait a moment.',
+              }),
+            );
+          }
+          return;
+        }
         const peer = room.peers.get(currentPeerId);
         const text = sanitizeText(msg.text, 140);
         if (peer && text.length > 0) {
@@ -1032,7 +1457,7 @@ async function startServer() {
         const trackId = sanitizeText(msg.trackId, 48);
         if (trackId) {
           room.trackVotes[currentPeerId] = trackId;
-          broadcastRoom(room, { type: 'room:state', room: serializeRoom(room) });
+          broadcastRoom(room, { type: 'room:votes_delta', trackVotes: room.trackVotes });
         }
       } else if (type === 'room:kick' && room.hostId === currentPeerId) {
         const targetId = sanitizeText(msg.targetPeerId, 32);
@@ -1171,6 +1596,7 @@ async function startServer() {
             const srDelta = Math.round(cleanLaps * 1.5 - incidents * 4);
             peer.elo = Math.max(400, Math.min(3500, peer.elo + eloDelta));
             peer.safetyRating = Math.max(0, Math.min(100, peer.safetyRating + srDelta));
+            saveServerRatingForToken(peer.sessionToken, peer.elo, peer.safetyRating);
           }
         }
 
@@ -1214,7 +1640,7 @@ async function startServer() {
     res.json(loadChangelogPayload(__dirname));
   });
 
-  app.post(['/api/telemetry', '/Apex-Miniature/api/telemetry'], (req, res) => {
+  app.post(['/api/telemetry', '/Apex-Miniature/api/telemetry'], mutationRateLimit, largeJsonParser, (req, res) => {
     try {
       const demo = req.body;
       if (
@@ -1227,14 +1653,15 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid telemetry payload' });
         return;
       }
-      const auditDir = path.resolve(__dirname, 'audit');
-      if (!fs.existsSync(auditDir)) {
-        fs.mkdirSync(auditDir, { recursive: true });
-      }
-      fs.appendFileSync(path.join(auditDir, 'human_demos.jsonl'), JSON.stringify(demo) + '\n', 'utf-8');
+      ensureDataDir();
+      void fs.promises.appendFile(
+        path.join(DATA_DIR, 'human_demos.jsonl'),
+        JSON.stringify(demo) + '\n',
+        'utf-8',
+      );
       res.json({ success: true });
-    } catch (e: any) {
-      res.status(500).json({ error: e?.message || 'Failed to save telemetry demo' });
+    } catch (e: unknown) {
+      res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to save telemetry demo' });
     }
   });
 

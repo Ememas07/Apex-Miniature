@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0e13" />
+      <stop offset="55%" stop-color="#131926" />
+      <stop offset="100%" stop-color="#1c1118" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ef4444" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)" />
+  <rect x="64" y="64" width="1072" height="502" rx="24" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="2" />
+  <rect x="96" y="108" width="220" height="6" rx="3" fill="url(#accent)" />
+  <text x="96" y="210" fill="#f8fafc" font-family="Oxanium, Segoe UI, sans-serif" font-size="84" font-weight="800" letter-spacing="2">APEX MINIATURE</text>
+  <text x="96" y="272" fill="#f59e0b" font-family="Plus Jakarta Sans, Segoe UI, sans-serif" font-size="28" font-weight="700" letter-spacing="4">3D DIE-CAST SIM-CADE MOTORSPORT</text>
+  <text x="96" y="346" fill="#cbd5e1" font-family="Plus Jakarta Sans, Segoe UI, sans-serif" font-size="24">Multi-Class Endurance · Historic &amp; Modern F1 · Custom Track, Livery &amp; Sound Studios</text>
+  <text x="96" y="390" fill="#94a3b8" font-family="Plus Jakarta Sans, Segoe UI, sans-serif" font-size="22">On-Track Tactical Service Stops · Verified Ghosts · Weekly Online Events · WebSocket Multiplayer</text>
+  <g transform="translate(96, 460)">
+    <rect width="170" height="44" rx="10" fill="#ef4444" fill-opacity="0.18" stroke="#ef4444" stroke-opacity="0.55" />
+    <text x="85" y="28" text-anchor="middle" fill="#fecaca" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">HYPERCAR / GTP</text>
+    <rect x="188" width="140" height="44" rx="10" fill="#3b82f6" fill-opacity="0.18" stroke="#3b82f6" stroke-opacity="0.55" />
+    <text x="258" y="28" text-anchor="middle" fill="#bfdbfe" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">F1 ERAS</text>
+    <rect x="346" width="140" height="44" rx="10" fill="#10b981" fill-opacity="0.18" stroke="#10b981" stroke-opacity="0.55" />
+    <text x="416" y="28" text-anchor="middle" fill="#a7f3d0" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">GT3 / GT4</text>
+    <rect x="504" width="175" height="44" rx="10" fill="#f59e0b" fill-opacity="0.18" stroke="#f59e0b" stroke-opacity="0.55" />
+    <text x="591" y="28" text-anchor="middle" fill="#fde68a" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">MULTIPLAYER</text>
+  </g>
+</svg>
