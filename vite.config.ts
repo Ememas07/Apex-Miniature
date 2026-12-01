@@ -279,6 +279,19 @@ export default defineConfig(() => {
           globIgnores: ['**/models/**'],
           runtimeCaching: [
             {
+              urlPattern: /\/models\/.*manifest\.json$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'apex-manifests-cache-v2',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
               urlPattern: /\/models\/policies\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
@@ -294,7 +307,7 @@ export default defineConfig(() => {
               urlPattern: /\/models\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'apex-models-cache',
+                cacheName: 'apex-models-cache-v2',
                 expiration: {
                   maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

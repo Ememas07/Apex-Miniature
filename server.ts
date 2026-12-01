@@ -1679,7 +1679,16 @@ async function startServer() {
     const distPath = path.resolve(__dirname, 'dist');
     app.use('/Apex-Miniature', express.static(distPath));
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      const p = (req.path || '').toLowerCase();
+      if (
+        p.includes('/models/') ||
+        p.includes('/assets/') ||
+        /\.(?:glb|gltf|obj|mtl|bin|json|js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff2|wasm)$/i.test(p)
+      ) {
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

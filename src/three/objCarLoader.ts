@@ -270,11 +270,31 @@ async function loadGlbTemplate(
     if (!res.ok) {
       throw new Error(`Failed to fetch GLB "${entry.glb}" (${res.status})`);
     }
+    const contentType = (res.headers?.get?.('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      throw new Error(`Received HTML instead of GLB for "${entry.glb}"`);
+    }
     const bytes = await readResponseBytesWithProgress(res, onFraction);
+    if (
+      bytes.byteLength < 12 ||
+      bytes[0] !== 0x67 ||
+      bytes[1] !== 0x6c ||
+      bytes[2] !== 0x54 ||
+      bytes[3] !== 0x46
+    ) {
+      throw new Error(`Invalid GLB header for "${entry.glb}"`);
+    }
     const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     const loader = await getConfiguredGltfLoader();
     const gltf = await loader.parseAsync(buffer, folderUrl);
     const sceneGroup = gltf.scene || new THREE.Group();
+    let meshCount = 0;
+    sceneGroup.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshCount++;
+    });
+    if (meshCount === 0) {
+      throw new Error(`GLB "${entry.glb}" contained no meshes`);
+    }
     const isV2 = Boolean(
       sceneGroup.userData?.apexPipelineV2 ??
         gltf.userData?.apexPipelineV2 ??
@@ -313,19 +333,29 @@ async function loadObjTemplate(
     if (!objRes.ok) {
       throw new Error(`Failed to fetch OBJ "${entry.obj}" (${objRes.status})`);
     }
+    const objContentType = (objRes.headers?.get?.('content-type') || '').toLowerCase();
+    if (objContentType.includes('text/html')) {
+      throw new Error(`Received HTML instead of OBJ for "${entry.obj}"`);
+    }
     const objBytes = await readResponseBytesWithProgress(objRes, onFraction);
     const objText = new TextDecoder('utf-8').decode(objBytes);
+    if (objText.trimStart().startsWith('<')) {
+      throw new Error(`Received HTML document instead of OBJ for "${entry.obj}"`);
+    }
 
     let materialsCreator: MTLLoader.MaterialCreator | null = null;
     if (entry.mtl) {
       try {
         const mtlRes = await fetch(`${folderUrl}${encodeURIComponent(entry.mtl)}`);
-        if (mtlRes.ok) {
+        const mtlCt = (mtlRes.headers?.get?.('content-type') || '').toLowerCase();
+        if (mtlRes.ok && !mtlCt.includes('text/html')) {
           const mtlText = await mtlRes.text();
-          const mtlLoader = new MTLLoader();
-          mtlLoader.setResourcePath(folderUrl);
-          materialsCreator = mtlLoader.parse(mtlText, folderUrl);
-          materialsCreator.preload();
+          if (!mtlText.trimStart().startsWith('<')) {
+            const mtlLoader = new MTLLoader();
+            mtlLoader.setResourcePath(folderUrl);
+            materialsCreator = mtlLoader.parse(mtlText, folderUrl);
+            materialsCreator.preload();
+          }
         }
       } catch {
         // Ignore missing MTL; OBJ will use fallback PBR materials
@@ -337,6 +367,13 @@ async function loadObjTemplate(
       objLoader.setMaterials(materialsCreator);
     }
     const parsed = objLoader.parse(objText);
+    let objMeshCount = 0;
+    parsed.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) objMeshCount++;
+    });
+    if (objMeshCount === 0) {
+      throw new Error(`OBJ "${entry.obj}" contained no meshes`);
+    }
     parsed.userData.apexPipelineV2 = /^#\s*Apex-Pipeline:\s*v2\b/m.test(objText);
     return parsed;
   })().catch((err) => {
@@ -1252,13 +1289,19 @@ export function wrapRigInLOD(
   let largestBodyDiag = -1;
   let keptLod1Count = 0;
 
-  const cloneSimplifiedBodyNode = (src: THREE.Object3D): THREE.Object3D | null => {
+  const cloneSimplifiedBodyNode = (src: THREE.Object3D, parentScale = 1): THREE.Object3D | null => {
+    const localScale = Math.max(
+      Math.abs(src.scale.x),
+      Math.abs(src.scale.y),
+      Math.abs(src.scale.z),
+      1e-4,
+    );
+    const effScale = parentScale * localScale;
     const mesh = src as THREE.Mesh;
     if (mesh.isMesh && mesh.geometry) {
       mesh.geometry.computeBoundingBox();
       const diag = mesh.geometry.boundingBox
-        ? mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length() *
-          Math.max(Math.abs(mesh.scale.x), Math.abs(mesh.scale.y), Math.abs(mesh.scale.z))
+        ? mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length() * effScale
         : 0;
       if (diag > largestBodyDiag) {
         largestBodyDiag = diag;
@@ -1267,10 +1310,12 @@ export function wrapRigInLOD(
 
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const matNames = mats.map((m) => m?.name || '').join(' ');
+      const isPrimaryBody = /\b(?:body|chassis|hull|wing|aero|glass)\b/i.test(mesh.name || '');
       const isTrim =
-        LOD1_CULL_TRIM_RE.test(mesh.name || '') ||
-        LOD1_CULL_TRIM_RE.test(matNames) ||
-        (diag > 0 && diag < 0.38);
+        !isPrimaryBody &&
+        (LOD1_CULL_TRIM_RE.test(mesh.name || '') ||
+          LOD1_CULL_TRIM_RE.test(matNames) ||
+          (diag > 0 && diag < 0.25));
       if (isTrim) return null;
 
       const proxyMesh = new THREE.Mesh(mesh.geometry, mesh.material);
@@ -1280,6 +1325,7 @@ export function wrapRigInLOD(
       proxyMesh.scale.copy(mesh.scale);
       proxyMesh.castShadow = mesh.castShadow;
       proxyMesh.receiveShadow = false;
+      proxyMesh.frustumCulled = false;
       keptLod1Count++;
       return proxyMesh;
     }
@@ -1290,7 +1336,7 @@ export function wrapRigInLOD(
     group.rotation.copy(src.rotation);
     group.scale.copy(src.scale);
     for (const child of src.children) {
-      const clonedChild = cloneSimplifiedBodyNode(child);
+      const clonedChild = cloneSimplifiedBodyNode(child, effScale);
       if (clonedChild) group.add(clonedChild);
     }
     return group.children.length > 0 ? group : null;
@@ -1302,8 +1348,12 @@ export function wrapRigInLOD(
     const fallbackMesh = largestBodyMesh as THREE.Mesh;
     const proxyMesh = new THREE.Mesh(fallbackMesh.geometry, fallbackMesh.material);
     proxyMesh.name = fallbackMesh.name;
+    proxyMesh.position.copy(fallbackMesh.position);
+    proxyMesh.rotation.copy(fallbackMesh.rotation);
+    proxyMesh.scale.copy(fallbackMesh.scale);
     proxyMesh.castShadow = true;
     proxyMesh.receiveShadow = false;
+    proxyMesh.frustumCulled = false;
     lod1Body.add(proxyMesh);
   }
   lod1.add(lod1Body);
@@ -1392,9 +1442,13 @@ export function wrapRigInLOD(
 
   const lod = new THREE.LOD();
   lod.name = 'CAR_LOD';
+  lod.frustumCulled = false;
+  lod2.traverse((o) => {
+    o.frustumCulled = false;
+  });
   lod.addLevel(lod0, 0);
-  lod.addLevel(lod1, 35);
-  lod.addLevel(lod2, 110);
+  lod.addLevel(lod1, 95);
+  lod.addLevel(lod2, 260);
   rig.root.add(lod);
 
   const origDispose = rig.dispose;

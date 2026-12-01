@@ -4,6 +4,16 @@ All notable changes to **Apex Miniature** are documented in this file, ordered f
 
 ---
 
+## 2026-12-01 20:19
+- Fixed `THREE.OBJLoader: Unexpected line: "<!doctype html>"` console errors and invisible/missing car models (such as the Glickenhaus SCG 007) by returning proper `404` responses for missing static/model files instead of `index.html`, switching the PWA service worker to `NetworkFirst` for `manifest.json`, and rejecting HTML or empty meshes before parsing in `objCarLoader.ts` so fallback car geometry always renders.
+- Fixed distant cars disappearing on wide and TV broadcast cameras by extending camera far clipping planes (950m → 2600m, rear mirror 450m → 1000m), preventing over-aggressive LOD1 body culling, disabling premature frustum culling on LOD proxies, and raising car LOD switch distances (95m / 260m).
+
+## 2026-12-01 20:20
+- Audited all existing AI driving models against the current tire-thermal, braking, and barrier physics, rotated the previous `v2` racecraft model into the `v1` baseline slot, removed the broken Spa-only `class_hypercar_gtp.bin` override, and added `public/models/policies/manifest.json` so browsers load shipped policies cleanly without 404s.
+- Trained and promoted a new optimal `v2` AI model (`aiPolicyWeights_v2.bin`) as the default 100% policy mix, lifting clean solo lap completion from 31% to 71% across 10 flagship circuits and all 10 car classes (90% on Formula E, GT3, GT4, and Track Coupe; 1:59.00 on Spa in the Ferrari 499P vs 2:03.17 / 2:18.87 for `v1`), cutting average off-track time from 1.54% to 0.59%, and raising multi-car traffic survival from 29% to 76% with over 3× fewer car-to-car crashes.
+- Upgraded the PPO training and audit pipeline (`scripts/headlessEnv.ts`, `scripts/trainPPO.py`, `scripts/benchAndAudit.py`) with realistic multi-class overtaking traffic, accurate car-vs-wall crash attribution, preserved warm-start input normalization, smooth straightaway and open-lane throttle shaping, deterministic multi-car traffic racecraft benchmarks, and fixed `--promote-if-better` gating.
+- Fixed the neural AI telemetry radar and lookahead visualizer indices in `src/game/aiRacecraft.ts` so live corner curvature previews and 4-car proximity radar slots align accurately with the 59-input model.
+
 ## 2026-12-01 13:31
 - Fixed GitHub Actions CI workflow failures by resyncing `package-lock.json` with the updated `package.json`, enabling full git history checkout (`fetch-depth: 0`) for changelog tests, and updating the car model test suite to validate shipped `.glb` assets directly when raw `.obj` meshes are absent on CI.
 

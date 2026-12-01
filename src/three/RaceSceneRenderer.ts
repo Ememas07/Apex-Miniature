@@ -328,7 +328,7 @@ export class RaceSceneRenderer {
     pmrem.dispose();
     this.scene = scene;
 
-    this.camera = new THREE.PerspectiveCamera(52, w / h, 0.12, 950);
+    this.camera = new THREE.PerspectiveCamera(52, w / h, 0.12, 2600);
 
     // Warm Sun + Cool Sky Hemisphere Fill + Tight 85x85m Player-Centered Shadow Frustum
     this.hemi = new THREE.HemisphereLight(0xbbe1ff, 0x2f3b2f, 0.68);
@@ -469,7 +469,7 @@ export class RaceSceneRenderer {
     scene.add(this.ghostCarGroup);
 
     // 3D Virtual Rear-View Mirror (render target + scissor blit quad)
-    this.mirrorCamera = new THREE.PerspectiveCamera(52, MIRROR_RT_WIDTH / MIRROR_RT_HEIGHT, 0.25, 450);
+    this.mirrorCamera = new THREE.PerspectiveCamera(52, MIRROR_RT_WIDTH / MIRROR_RT_HEIGHT, 0.25, 1000);
     this.mirrorTarget = new THREE.WebGLRenderTarget(MIRROR_RT_WIDTH, MIRROR_RT_HEIGHT, {
       depthBuffer: true,
       stencilBuffer: false,
