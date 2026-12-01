@@ -1774,8 +1774,35 @@ test('KN5 to OBJ Converter & Livery Visualizer: smooth normals, 4 wheels on Orec
   const checkObj = (carFolder: string, required = true) => {
     const rawObjPath = path.resolve('models/raw-cars', carFolder, `${carFolder}.obj`);
     const legacyObjPath = path.resolve('models/lowpoly-cars', carFolder, `${carFolder}.obj`);
+    const glbPath = path.resolve('models/lowpoly-cars', carFolder, `${carFolder}.glb`);
     const objPath = fs.existsSync(rawObjPath) ? rawObjPath : legacyObjPath;
     if (!fs.existsSync(objPath)) {
+      if (fs.existsSync(glbPath)) {
+        // CI checkouts omit gitignored models/raw-cars/*.obj; validate shipped GLB asset directly
+        const buf = fs.readFileSync(glbPath);
+        assert.equal(buf.toString('ascii', 0, 4), 'glTF', `${carFolder}.glb invalid magic header`);
+        assert.ok(buf.byteLength > 50_000, `${carFolder}.glb unexpectedly small (${buf.byteLength} bytes)`);
+        const jsonLen = buf.readUInt32LE(12);
+        const gltf = JSON.parse(buf.toString('utf8', 20, 20 + jsonLen)) as {
+          nodes?: Array<{ name?: string }>;
+          meshes?: Array<{ primitives?: Array<{ attributes?: Record<string, unknown> }> }>;
+        };
+        const nodes = new Set((gltf.nodes ?? []).map((n) => n.name).filter((n): n is string => Boolean(n)));
+        const attrs = new Set(
+          (gltf.meshes ?? []).flatMap((m) =>
+            (m.primitives ?? []).flatMap((p) => Object.keys(p.attributes ?? {})),
+          ),
+        );
+        assert.ok(nodes.has('WHEEL_LF') || nodes.has('WHEEL_FL'), `${carFolder}.glb missing front-left wheel`);
+        assert.ok(nodes.has('WHEEL_RF') || nodes.has('WHEEL_FR'), `${carFolder}.glb missing front-right wheel`);
+        assert.ok(nodes.has('WHEEL_LR') || nodes.has('WHEEL_RL'), `${carFolder}.glb missing rear-left wheel`);
+        assert.ok(nodes.has('WHEEL_RR'), `${carFolder}.glb missing rear-right wheel`);
+        assert.ok(nodes.has('BODY'), `${carFolder}.glb missing BODY node`);
+        assert.ok(attrs.has('NORMAL'), `${carFolder}.glb missing vertex normals`);
+        assert.ok(attrs.has('TEXCOORD_0'), `${carFolder}.glb missing texture coordinates`);
+        checkedObjCount++;
+        return;
+      }
       if (!required) return;
       assert.ok(false, `Model file not found: ${objPath}`);
     }

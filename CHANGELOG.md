@@ -4,6 +4,9 @@ All notable changes to **Apex Miniature** are documented in this file, ordered f
 
 ---
 
+## 2026-12-01 13:31
+- Fixed GitHub Actions CI workflow failures by resyncing `package-lock.json` with the updated `package.json`, enabling full git history checkout (`fetch-depth: 0`) for changelog tests, and updating the car model test suite to validate shipped `.glb` assets directly when raw `.obj` meshes are absent on CI.
+
 ## 2026-12-01 13:15
 - Hardened online multiplayer and community APIs: community track upvotes now require a voter ID and prevent duplicate votes from the same IP, Elo and Safety Ratings are now tracked server-side so badges cannot be spoofed, custom liveries are validated for size and decal limits before broadcasting, built-in circuit leaderboard submissions reject mismatched track lengths, and HTTP/WebSocket rate limits and room caps protect public lobbies.
 - Reduced multiplayer lobby bandwidth by sending lightweight peer and track-vote delta updates instead of rebroadcasting full room state on every small change, and moved runtime server data into a dedicated `data/` directory with non-blocking debounced saves.
