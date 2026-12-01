@@ -163,7 +163,7 @@ export function TitleOverlay({
     <div
       data-testid="title-overlay"
       data-menu-style="modern"
-      aria-hidden={!visible}
+      inert={!visible}
       className={`fixed inset-0 z-10 pointer-events-none flex flex-col justify-between gap-4 md:gap-6 short:gap-2 safe-pad-menu overflow-y-auto transition-all duration-300 ease-in-out ${
         visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1 [&_*]:pointer-events-none'
       }`}
