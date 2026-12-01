@@ -1,0 +1,8 @@
+{
+  "files": [
+    "aiPolicyWeights_v1.bin",
+    "aiPolicyWeights_v2.bin",
+    "aiPolicyWeights_starts.bin"
+  ],
+  "classes": {}
+}

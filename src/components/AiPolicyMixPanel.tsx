@@ -96,7 +96,7 @@ export function AiPolicyMixPanel({ compact = false }: AiPolicyMixPanelProps) {
           <span className="text-[11px] font-telemetry text-sky-300 truncate max-w-[190px] tabular-nums">
             {perClassEnabled && loadedClassPolicies.length > 0
               ? `Per-Class (${loadedClassPolicies.length}/${classPolicies.length})`
-              : summaryText || 'v1 Gen 100%'}
+              : summaryText || 'v2 Opt 100%'}
           </span>
           {compact && (
             <button
@@ -176,7 +176,7 @@ export function AiPolicyMixPanel({ compact = false }: AiPolicyMixPanelProps) {
               type="button"
               onClick={() => setActiveAiPolicyMix({ ...DEFAULT_POLICY_MIX })}
               className="px-2 py-1 rounded bg-[#18202f] hover:bg-[#232f45] border border-white/10 text-[11px] font-semibold text-slate-200 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
-              title="Reset to 100% v1 Physics Master"
+              title="Reset to 100% v2 Optimal Master"
             >
               <RotateCcw className="w-3 h-3" />
               Reset

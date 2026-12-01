@@ -14,7 +14,7 @@ console.debug = redirectToStderr;
 
 import type { PolicyObsConfig, PolicyWeights } from '../src/game/aiNeuralPolicy';
 
-const { createCarSimState, resolveCarCollisions, resolveWallContact, stepCarPhysics } = await import('../src/game/physics');
+const { computeAIControl, createCarSimState, resolveCarCollisions, resolveWallContact, stepCarPhysics } = await import('../src/game/physics');
 const {
   buildObservationVector,
   buildPhysicsAwareObservationVector,
@@ -64,6 +64,7 @@ export interface RewardWeights {
   straightFullThrottleBonus?: number;
   straightBrakePenalty?: number;
   lapPaceBonus?: number;
+  overtakeSetupBonus?: number;
 }
 
 export interface TrafficMix {
@@ -126,6 +127,7 @@ const DEFAULT_REWARD_WEIGHTS: RewardWeights = {
   straightFullThrottleBonus: 0.0,
   straightBrakePenalty: 0.0,
   lapPaceBonus: 0.0,
+  overtakeSetupBonus: 0.0,
 };
 
 const DEFAULT_TRAFFIC_MIX: TrafficMix = {
@@ -173,6 +175,7 @@ interface EnvSlot {
   prevSteer: number;
   prevSpeed: number;
   stepsInEpisode: number;
+  distanceTraveledMeters: number;
   lapsCompleted: number;
   consecutiveWallSteps: number;
   wallScrapes: number;
@@ -448,6 +451,10 @@ const TECHNICAL_HARD_TRACK_IDS = new Set([
   'montreal',
   'spa-francorchamps',
   'laguna-seca',
+  'suzuka',
+  'monza',
+  'madring',
+  'le-mans',
   'yas-marina',
   'zandvoort',
   'vir',
@@ -563,6 +570,7 @@ function spawnCarAt(
   const lat = latRatio * halfW;
   car.trackT = wrappedT;
   car.lateralOffset = lat;
+  car.aiTargetOffset = lat;
   car.x = sp.x + sp.nx * lat;
   car.z = sp.z + sp.nz * lat;
   car.heading = Math.atan2(sp.tx, sp.tz);
@@ -601,40 +609,69 @@ function computeTrafficControl(bot: TrafficBot, track: CompiledTrack, allCars: C
     return ctrl;
   }
 
-  const lookAheadT = (bot.car.trackT + 28 / Math.max(200, track.totalLength)) % 1;
-  const spNow = sampleTrackAtT(track, bot.car.trackT);
-  const spAhead = sampleTrackAtT(track, lookAheadT);
-  const halfW = (spNow.width ?? track.spec.trackWidth) * 0.5;
-
-  const targetLat = bot.targetLaneRatio * halfW;
-  const latErr = targetLat - bot.car.lateralOffset;
-
-  const trackHeading = Math.atan2(spAhead.tx, spAhead.tz);
-  let headingErr = trackHeading - bot.car.heading;
-  while (headingErr > Math.PI) headingErr -= Math.PI * 2;
-  while (headingErr < -Math.PI) headingErr += Math.PI * 2;
-
-  const steer = Math.max(-1, Math.min(1, headingErr * 2.2 + (latErr / Math.max(3, halfW)) * 0.9));
-
-  // Slow down for upcoming curvature
-  const spFar = sampleTrackAtT(track, (bot.car.trackT + 65 / Math.max(200, track.totalLength)) % 1);
-  let turnAngle = Math.atan2(spFar.tx, spFar.tz) - trackHeading;
-  while (turnAngle > Math.PI) turnAngle -= Math.PI * 2;
-  while (turnAngle < -Math.PI) turnAngle += Math.PI * 2;
-
-  const curvature = Math.abs(turnAngle);
-  const baseTargetSpeed = Math.max(22, (72 - curvature * 65) * bot.paceScale);
-  const speedDiff = baseTargetSpeed - bot.car.speed;
-
-  const throttle = speedDiff > 0 ? Math.min(1, 0.25 + speedDiff * 0.08) : 0;
-  const brake = speedDiff < -2.0 ? Math.min(1, (-speedDiff - 2.0) * 0.1) : 0;
-
-  return { steer, throttle, brake, specialPressed: false };
+  // Realistic kinematic AI traffic controller: brakes accurately for hairpins/chicanes while respecting side-by-side door space
+  bot.car.aiPaceMultiplier = Math.max(0.68, Math.min(1.0, bot.paceScale));
+  const aiCtrl = computeAIControl(bot.car, track, allCars, 1 / 30, bot.car.localWetness ?? 0);
+  return {
+    steer: aiCtrl.steer,
+    throttle: aiCtrl.throttle,
+    brake: aiCtrl.brake,
+    specialPressed: false,
+  };
 }
 
 function getCarTopSpeedMs(carId: string): number {
   const spec = CARS.find((c: any) => c.id === carId);
-  return spec?.attributes?.topSpeed ?? 75;
+  if (!spec) return 76;
+  const attrs = spec.attributes;
+  const cls = String(spec.classId || '');
+  if (cls === 'F1_2026') return 91.5 + (attrs.topSpeed - 90) * 0.32;
+  if (cls === 'F1_2021') return 92.8 + (attrs.topSpeed - 90) * 0.32;
+  if (cls === 'F1_2005') return 92.5 + (attrs.topSpeed - 92) * 0.32;
+  if (cls === 'HYPERCAR_GTP') return 88.2 + (attrs.topSpeed - 86) * 0.22;
+  if (cls === 'LMP2') return 83.8 + (attrs.topSpeed - 78) * 0.38;
+  if (cls === 'GT3') return 75.8 + (attrs.topSpeed - 74) * 0.42;
+  if (cls === 'GT4') return 69.5 + (attrs.topSpeed - 67) * 0.38;
+  if (cls === 'FORMULA_E') return 80.5 + (attrs.topSpeed - 77) * 0.48;
+  if (cls === 'TRACK_COUPE') return 66.5 + (attrs.topSpeed - 64) * 0.92;
+  if (cls === 'SUPERCAR') return 88.5 + (attrs.topSpeed - 83) * 1.55;
+  return attrs?.topSpeed ?? 76;
+}
+
+const HIGH_SPEED_CLASSES = new Set(['F1_2026', 'F1_2021', 'F1_2005', 'HYPERCAR_GTP', 'SUPERCAR']);
+
+function pickClassBalancedCar(cPool: string[]): string {
+  const byClass = new Map<string, string[]>();
+  for (let i = 0; i < cPool.length; i++) {
+    const id = cPool[i];
+    const cls = getCarClass(id);
+    let arr = byClass.get(cls);
+    if (!arr) {
+      arr = [];
+      byClass.set(cls, arr);
+    }
+    arr.push(id);
+  }
+  const entries = Array.from(byClass.entries());
+  if (entries.length <= 1) {
+    return cPool[Math.floor(Math.random() * cPool.length)];
+  }
+  let totalW = 0;
+  const weights = entries.map(([cls]) => {
+    const w = HIGH_SPEED_CLASSES.has(cls) ? 1.35 : 1.0;
+    totalW += w;
+    return w;
+  });
+  let r = Math.random() * totalW;
+  for (let i = 0; i < entries.length; i++) {
+    r -= weights[i];
+    if (r <= 0) {
+      const group = entries[i][1];
+      return group[Math.floor(Math.random() * group.length)];
+    }
+  }
+  const fallbackGroup = entries[entries.length - 1][1];
+  return fallbackGroup[Math.floor(Math.random() * fallbackGroup.length)];
 }
 
 function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): EnvSlot {
@@ -645,7 +682,7 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
 
   const tId = trackIds && trackIds.length > 0 ? trackIds[Math.floor(Math.random() * trackIds.length)] : undefined;
   const cPool = carIds && carIds.length > 0 ? carIds : DEFAULT_CARS;
-  const cId = cPool[Math.floor(Math.random() * cPool.length)];
+  const cId = randomStart ? pickClassBalancedCar(cPool) : cPool[Math.floor(Math.random() * cPool.length)];
   const track = getCompiledTrack(tId);
 
   // Determine scenario: dedicated 2x2 grid start (standing or rolling), multi-line pack, tight pack, or standard
@@ -691,17 +728,17 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
       initSpeed = 0;
     }
   } else if (isMultiLinePack) {
-    // V9 multi-line racecraft scenario: varied straightaway draft trains & 2-wide corner battles
+    // Multi-line racecraft scenario: varied straightaway draft trains & 2-wide corner battles across ALL corners
     const spawnOnStraight = Math.random() < 0.5;
-    startT = spawnOnStraight ? Math.random() : getSharpCornerStartT(track, false);
-    latRatio = (Math.random() - 0.5) * 1.15; // full track width (-0.575..+0.575)
+    startT = spawnOnStraight ? Math.random() : getSharpCornerStartT(track, true);
+    latRatio = (Math.random() - 0.5) * 1.10;
     const carTopMs = getCarTopSpeedMs(cId);
     initSpeed = spawnOnStraight
       ? Math.max(36, Math.min(carTopMs * 0.88, carTopMs * (0.55 + Math.random() * 0.30)))
       : Math.max(20, Math.min(44, 22 + Math.random() * 20));
   } else if (isTightPack) {
-    // Tight Grid Pack / T1 Funnel scenario (~180-260m before sharp corner)
-    startT = getSharpCornerStartT(track, false);
+    // Tight Pack / Chicane & Hairpin Funnel scenario (~180-320m before any sharp corner around the circuit)
+    startT = getSharpCornerStartT(track, true);
     latRatio = (Math.random() - 0.5) * 0.6;
     initSpeed = 18 + Math.random() * 14; // 18..32 m/s matched initial speed
   } else if (envOptions.brakingZoneSpawnRatio > 0 && Math.random() < envOptions.brakingZoneSpawnRatio) {
@@ -791,30 +828,34 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
       }
     }
   } else if (isMultiLinePack) {
-    // 5-6 rivals holding distinct racing lines (inside defense, center draft lead, outside sweep, flanking cars)
+    // 5-6 rivals holding distinct racing lines with realistic multi-class & same-class closing speeds
+    const slowerClasses = ['GT4', 'TRACK_COUPE', 'GT3', 'LMP2'];
+    const slowerPool = cPool.filter((id) => slowerClasses.includes(getCarClass(id)));
     const numRivals = 5 + (Math.random() < 0.5 ? 1 : 0);
-    const laneChoices = [-0.62, -0.32, 0.0, 0.32, 0.62];
-    const offsets = [-14, 7, 15, 26, 40, 58];
+    const laneChoices = [-0.60, -0.30, 0.0, 0.30, 0.60];
+    const offsets = [-14, 14, 28, 46, 68, 94];
     for (let k = 0; k < numRivals; k++) {
-      const longOffset = offsets[k] + (Math.random() - 0.5) * 5;
+      const longOffset = offsets[k] + (Math.random() - 0.5) * 6;
       const tOffset = longOffset / Math.max(200, track.totalLength);
-      // Put one same-class draft lead directly ahead on the first slot to practice bump-draft & slingshot!
+      // Put one rival directly ahead on slot 1 to practice drafting & proactive lane-change passing
       const laneRatio =
         k === 1
-          ? Math.max(-0.6, Math.min(0.6, latRatio + (Math.random() - 0.5) * 0.12))
+          ? Math.max(-0.58, Math.min(0.58, latRatio + (Math.random() - 0.5) * 0.12))
           : laneChoices[(k + Math.floor(Math.random() * laneChoices.length)) % laneChoices.length];
-      const botCarId = k <= 2 ? cId : cPool[Math.floor(Math.random() * cPool.length)];
-      const botSpeed = Math.max(16, initSpeed + (k === 1 ? -2.0 + Math.random() * 2.5 : (Math.random() - 0.5) * 6.0));
+      const isSlowerClass = k >= 1 && k % 2 === 1 && slowerPool.length > 0;
+      const botCarId = isSlowerClass
+        ? slowerPool[Math.floor(Math.random() * slowerPool.length)]
+        : (k <= 2 ? cId : cPool[Math.floor(Math.random() * cPool.length)]);
+      const paceScale = isSlowerClass ? 0.72 + Math.random() * 0.16 : 0.80 + Math.random() * 0.16;
+      const botSpeed = Math.max(16, initSpeed * (k === 0 ? 0.96 : Math.min(0.95, paceScale + 0.04)));
       let botT = (startT + tOffset) % 1;
       if (botT < 0) botT += 1;
       const botCar = spawnCarAt(track, botCarId, `multiline_bot_${k}`, botT, laneRatio, botSpeed);
-      const useNeural = policyPool.length > 0 && Math.random() < 0.55;
+      const useNeural = !isSlowerClass && policyPool.length > 0 && Math.random() < 0.40;
       if (useNeural) {
         const policy = policyPool[Math.floor(Math.random() * policyPool.length)];
-        const paceScale = 0.90 + Math.random() * 0.10;
-        traffic.push({ car: botCar, mode: 'neural', policy, targetLaneRatio: laneRatio, paceScale, prevSignedDist: longOffset });
+        traffic.push({ car: botCar, mode: 'neural', policy, targetLaneRatio: laneRatio, paceScale: 0.90 + Math.random() * 0.10, prevSignedDist: longOffset });
       } else {
-        const paceScale = 0.74 + Math.random() * 0.24;
         traffic.push({ car: botCar, mode: 'scripted', policy: null, targetLaneRatio: laneRatio, paceScale, prevSignedDist: longOffset });
       }
     }
@@ -843,15 +884,20 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
   } else if (isTraffic) {
     const scriptedCutoff = trafficMix.soloRatio + trafficMix.scriptedRatio;
     if (roll < scriptedCutoff) {
-      // Scripted slower multiclass traffic
-      const numTraffic = 4;
+      // Realistic 5-6 car staggered multi-class & same-class overtaking pack (matches eval & live races)
+      const slowerClasses = ['GT4', 'TRACK_COUPE', 'GT3', 'LMP2'];
+      const slowerPool = cPool.filter((id) => slowerClasses.includes(getCarClass(id)));
+      const numTraffic = 5 + (Math.random() < 0.5 ? 1 : 0);
       for (let k = 0; k < numTraffic; k++) {
-        const offsetMeters = 22 + k * 34 + Math.random() * 14;
+        const offsetMeters = 22 + k * 24 + Math.random() * 10;
         const tOffset = offsetMeters / Math.max(200, track.totalLength);
-        const botCarId = cPool[Math.floor(Math.random() * cPool.length)];
-        const laneRatio = (k % 2 === 0 ? 1 : -1) * (0.2 + Math.random() * 0.35);
-        const paceScale = 0.62 + Math.random() * 0.3;
-        const botInitSpeed = Math.max(14, initSpeed * paceScale);
+        const isMultiClassBot = k % 2 === 0 && slowerPool.length > 0;
+        const botCarId = isMultiClassBot
+          ? slowerPool[Math.floor(Math.random() * slowerPool.length)]
+          : (Math.random() < 0.65 ? cId : cPool[Math.floor(Math.random() * cPool.length)]);
+        const laneRatio = (k % 2 === 0 ? 1 : -1) * (0.20 + Math.random() * 0.30);
+        const paceScale = isMultiClassBot ? 0.68 + Math.random() * 0.16 : 0.78 + Math.random() * 0.14;
+        const botInitSpeed = Math.max(16, Math.min(initSpeed * 0.94, getCarTopSpeedMs(botCarId) * 0.55 * paceScale));
         let botT = (startT + tOffset) % 1;
         if (botT < 0) botT += 1;
         const botCar = spawnCarAt(track, botCarId, `traffic_${k}`, botT, laneRatio, botInitSpeed);
@@ -903,6 +949,7 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
     prevSteer: 0,
     prevSpeed: car.speed,
     stepsInEpisode: 0,
+    distanceTraveledMeters: 0,
     lapsCompleted: 0,
     consecutiveWallSteps: 0,
     wallScrapes: 0,
@@ -917,25 +964,46 @@ function resetSlot(trackIds?: string[], carIds?: string[], randomStart = true): 
       let episodeDamageLevel: 'off' | 'visual-only' | 'light' | 'realistic' = 'light';
       if (envOptions.advancedPhysicsRandomization) {
         const isWet = Math.random() < envOptions.wetEpisodeRatio;
-        episodeWetness = isWet ? 0.25 + Math.random() * 0.72 : 0;
-        episodeTrackRubber = isWet ? 0.1 + Math.random() * 0.25 : 0.2 + Math.random() * 0.75;
-        episodeTrackTempC = isWet ? 16 + Math.random() * 10 : 22 + Math.random() * 24;
-        episodeDamageLevel = Math.random() < 0.45 ? 'realistic' : 'light';
-        if (isWet && Math.random() < 0.7) {
-          car.compound = 'wet';
+        const useStandardDryParity = !isWet && Math.random() < 0.55;
+        if (useStandardDryParity) {
+          // Standard dry race-start parity (default setup, 72C cold fresh soft tires, 0.35 rubber, light damage)
+          episodeWetness = 0;
+          episodeTrackRubber = 0.35;
+          episodeTrackTempC = 32;
+          episodeDamageLevel = 'light';
+          car.absLevel = 'low';
+          car.damageLevel = 'light';
+        } else {
+          episodeWetness = isWet ? 0.25 + Math.random() * 0.72 : 0;
+          episodeTrackRubber = isWet ? 0.1 + Math.random() * 0.25 : 0.2 + Math.random() * 0.75;
+          episodeTrackTempC = isWet ? 16 + Math.random() * 10 : 22 + Math.random() * 24;
+          episodeDamageLevel = Math.random() < 0.45 ? 'realistic' : 'light';
+          if (isWet && Math.random() < 0.7) {
+            car.compound = 'wet';
+          }
+          // Subtle realistic car setup randomization so policy generalizes across garage setups
+          car.setup = normalizeCarSetup({
+            ...DEFAULT_CAR_SETUP,
+            frontWing: 40 + Math.random() * 35,
+            rearWing: 40 + Math.random() * 35,
+            brakeBalance: 53 + Math.random() * 7,
+            suspensionStiffness: 40 + Math.random() * 35,
+            arbBalance: 40 + Math.random() * 30,
+            diffLock: 35 + Math.random() * 35,
+          });
+          car.absLevel = Math.random() < 0.25 ? 'off' : 'low';
+          car.damageLevel = episodeDamageLevel;
+          const startTemp = isWet ? 62 + Math.random() * 14 : 70 + Math.random() * 24;
+          const startWear = 72 + Math.random() * 28;
+          car.tireTemp = startTemp;
+          car.tireWear = startWear;
+          if (car.tires) {
+            for (const k of ['fl', 'fr', 'rl', 'rr'] as const) {
+              car.tires[k].temp = startTemp + (Math.random() - 0.5) * 3;
+              car.tires[k].wear = startWear;
+            }
+          }
         }
-        // Subtle realistic car setup randomization so v9_2 generalizes across garage setups
-        car.setup = normalizeCarSetup({
-          ...DEFAULT_CAR_SETUP,
-          frontWing: 40 + Math.random() * 35,
-          rearWing: 40 + Math.random() * 35,
-          brakeBalance: 53 + Math.random() * 7,
-          suspensionStiffness: 40 + Math.random() * 35,
-          arbBalance: 40 + Math.random() * 30,
-          diffLock: 35 + Math.random() * 35,
-        });
-        car.absLevel = Math.random() < 0.3 ? 'off' : 'low';
-        car.damageLevel = episodeDamageLevel;
       }
       return {
         episodeWetness,
@@ -1167,12 +1235,16 @@ function handleMessage(msg: any): void {
         if (car.speed > maxSpeedMps) maxSpeedMps = car.speed;
         if (ctrl.throttle >= 0.99) fullThrottleSteps++;
         if (ctrl.throttle > 0.02 && ctrl.brake > 0.02) pedalOverlapSteps++;
-        const ahead1 = sampleTrackAtT(track, car.trackT + 40 / Math.max(100, track.totalLength));
-        const ahead2 = sampleTrackAtT(track, car.trackT + 100 / Math.max(100, track.totalLength));
+        const evalHorizon = Math.max(95, Math.min(240, (car.speed * car.speed) / 46.0 + 36.0));
+        const tLenEval = Math.max(100, track.totalLength);
+        const ahead1 = sampleTrackAtT(track, car.trackT + 45 / tLenEval);
+        const aheadMid = sampleTrackAtT(track, car.trackT + (evalHorizon * 0.55) / tLenEval);
+        const ahead2 = sampleTrackAtT(track, car.trackT + evalHorizon / tLenEval);
         if (
           car.speed > 32 &&
           Math.abs(sp.curvature ?? 0) < 0.006 &&
           Math.abs(ahead1.curvature ?? 0) < 0.008 &&
+          Math.abs(aheadMid.curvature ?? 0) < 0.009 &&
           Math.abs(ahead2.curvature ?? 0) < 0.010
         ) {
           straightSteps++;
@@ -1236,6 +1308,294 @@ function handleMessage(msg: any): void {
         wallCrash: wallCrashCount > 0 ? wallCrashCount : (wallScrapeCount > 2 ? 1 : 0),
         stalls: stalled ? 1 : 0,
         steps: totalSteps,
+      });
+    }
+
+    sendJsonResponse({ results });
+    return;
+  }
+
+  if (msg.cmd === 'eval_traffic_batch') {
+    const pairs: Array<{ trackId: string; carId: string }> = msg.pairs ?? [];
+    let policy: MlpWeights | null = null;
+    if (msg.weights && typeof msg.weights === 'object') {
+      policy = parsePolicyWeights(msg.weights);
+    } else if (typeof msg.weightsPath === 'string' && msg.weightsPath.trim()) {
+      const pPath = path.resolve(process.cwd(), msg.weightsPath.trim());
+      if (fs.existsSync(pPath)) {
+        try {
+          policy = loadPolicyFile(pPath);
+        } catch (e: any) {
+          console.error(`[eval_traffic_batch] Failed to parse weights from ${pPath}:`, e.message);
+        }
+      }
+    }
+
+    const POLICY_DT = 1 / 30;
+    const SUBSTEPS = 4;
+    const SUB_DT = POLICY_DT / SUBSTEPS;
+    const scenarioSteps: number = msg.maxSteps ?? 900; // 30s deterministic multi-car pack scenario
+    const slowerClasses = ['GT4', 'TRACK_COUPE', 'GT3', 'LMP2'];
+    const slowerCarPool = CARS.filter((c: any) => slowerClasses.includes(c.classId)).map((c: any) => c.id);
+
+    const hashSeed = (s: string): number => {
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+      return h >>> 0;
+    };
+    const makeRng = (seed0: number) => {
+      let a = seed0 >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const results: Array<{
+      trackId: string;
+      carId: string;
+      carClass: string;
+      survived: boolean;
+      cleanOvertakes: number;
+      carCrashes: number;
+      wallCrashes: number;
+      avgSpeedKmh: number;
+      fullThrottlePct: number;
+      pedalOverlapPct: number;
+      offTrackPct: number;
+      steps: number;
+    }> = [];
+
+    for (const pair of pairs) {
+      const rng = makeRng(hashSeed(`${pair.trackId}::${pair.carId}`));
+      const track = getCompiledTrack(pair.trackId);
+      const cId = pair.carId;
+      const carClass = getCarClass(cId);
+      const topMs = getCarTopSpeedMs(cId);
+      const trackLen = Math.max(200, track.totalLength);
+      // Pick the cleanest straightaway on the circuit deterministically so 6-car traffic packs
+      // start with authentic racing sightlines rather than parked inside a Turn-1 hairpin
+      let bestStartT = 0.03;
+      let bestPeakCurv = Infinity;
+      for (let probe = 0; probe < 80; probe++) {
+        const candT = probe / 80;
+        let peakK = 0;
+        for (let d = 0; d <= 160; d += 20) {
+          const k = Math.abs(sampleTrackAtT(track, (candT + d / trackLen) % 1).curvature ?? 0);
+          if (k > peakK) peakK = k;
+        }
+        if (peakK < bestPeakCurv) {
+          bestPeakCurv = peakK;
+          bestStartT = candT;
+        }
+      }
+      const initSpeed = Math.max(24, Math.min(44, topMs * 0.52));
+      const startT = bestStartT;
+      const car = spawnCarAt(track, cId, 'traffic_eval_ego', startT, -0.24, initSpeed);
+      car.spawnGhostTimer = 1.0;
+
+      const botOffsets = [28, 48, 70, 94, 120, 148];
+      const botLanes = [0.28, -0.24, 0.30, -0.26, 0.26, -0.28];
+      const bots: TrafficBot[] = [];
+      for (let k = 0; k < botOffsets.length; k++) {
+        const longOff = botOffsets[k] + (rng() - 0.5) * 3.0;
+        const laneR = botLanes[k];
+        const isMultiClassBot = k % 2 === 0 && slowerCarPool.length > 0;
+        const botCarId = isMultiClassBot
+          ? slowerCarPool[Math.floor(rng() * slowerCarPool.length)]
+          : cId;
+        const paceScale = isMultiClassBot ? 0.74 + rng() * 0.10 : 0.82 + rng() * 0.08;
+        const botTop = getCarTopSpeedMs(botCarId);
+        const botSpd = Math.max(20, Math.min(initSpeed * 0.96, botTop * 0.52 * paceScale));
+        const botT = (((startT + longOff / trackLen) % 1) + 1) % 1;
+        const botCar = spawnCarAt(track, botCarId, `eval_bot_${k}`, botT, laneR, botSpd);
+        botCar.spawnGhostTimer = 1.0;
+        bots.push({
+          car: botCar,
+          mode: 'scripted',
+          policy: null,
+          targetLaneRatio: laneR,
+          paceScale,
+          prevSignedDist: longOff,
+        });
+      }
+
+      const allCars = [car, ...bots.map((b) => b.car)];
+      let totalSpeedMps = 0;
+      let offTrackSteps = 0;
+      let fullThrottleSteps = 0;
+      let pedalOverlapSteps = 0;
+      let cleanOvertakes = 0;
+      let carCrashes = 0;
+      let wallCrashes = 0;
+      let prevDmg = car.aeroDamage;
+      let consecutiveWallSteps = 0;
+      let wallScrapeCount = 0;
+      let consecutiveStallSteps = 0;
+      let step = 0;
+
+      for (; step < scenarioSteps; step++) {
+        totalSpeedMps += car.speed;
+        const sp = sampleTrackAtT(track, car.trackT);
+        const halfW = (sp.width ?? track.spec.trackWidth) * 0.5;
+        const absLat = Math.abs(car.lateralOffset);
+        const isOff = absLat > halfW + 1.8;
+        if (isOff) offTrackSteps++;
+
+        const ctrl: ControlInput = policy
+          ? runNeuralPolicy(
+              policy.obsDim === 59
+                ? buildPhysicsAwareObservationVector(car, track, allCars, car.steerAngle, 1.0, car.bopMultipliers, policy.obsConfig)
+                : buildObservationVector(car, track, allCars, car.steerAngle, 1.0, car.bopMultipliers, policy.obsConfig),
+              policy,
+            )
+          : { steer: 0, throttle: 0.5, brake: 0, specialPressed: false };
+
+        if (ctrl.throttle >= 0.99) fullThrottleSteps++;
+        if (ctrl.throttle > 0.02 && ctrl.brake > 0.02) pedalOverlapSteps++;
+
+        const botInputs = bots.map((b) => computeTrafficControl(b, track, allCars));
+        prevDmg = car.aeroDamage;
+        car.lastCollisionImpact = 0;
+        car.lastWallImpact = 0;
+        for (const b of bots) {
+          b.car.lastCollisionImpact = 0;
+          b.car.lastWallImpact = 0;
+        }
+
+        for (let s = 0; s < SUBSTEPS; s++) {
+          for (let b = 0; b < bots.length; b++) {
+            stepCarPhysics(bots[b].car, botInputs[b], track, SUB_DT, {
+              trackWetness: 0,
+              totalLaps: 99,
+              isQualifying: false,
+              allCars,
+              bopEnabled: true,
+            });
+            const bSp = sampleTrackAtT(track, bots[b].car.trackT);
+            const bWall = (bSp.width ?? track.spec.trackWidth) * 0.5 + 3.0;
+            if (Math.abs(bots[b].car.lateralOffset) > bWall) {
+              const bSide: 1 | -1 = bots[b].car.lateralOffset > 0 ? 1 : -1;
+              resolveWallContact(bots[b].car, bSp, bSide * bWall, bSide, SUB_DT);
+            }
+          }
+          stepCarPhysics(car, ctrl, track, SUB_DT, {
+            trackWetness: 0,
+            totalLaps: 99,
+            isQualifying: false,
+            allCars,
+            bopEnabled: true,
+          });
+          const curSp = sampleTrackAtT(track, car.trackT);
+          const cWall = (curSp.width ?? track.spec.trackWidth) * 0.5 + 3.0;
+          if (Math.abs(car.lateralOffset) > cWall) {
+            const cSide: 1 | -1 = car.lateralOffset > 0 ? 1 : -1;
+            resolveWallContact(car, curSp, cSide * cWall, cSide, SUB_DT);
+          }
+          resolveCarCollisions(allCars);
+        }
+
+        const deltaAero = Math.max(0, car.aeroDamage - prevDmg);
+        const curAbsLat = Math.abs(car.lateralOffset);
+        const curHalfW = (sampleTrackAtT(track, car.trackT).width ?? track.spec.trackWidth) * 0.5;
+        const hadCarImpact = (car.lastCollisionImpact ?? 0) >= 6.5;
+        const hadWallImpact = (car.lastWallImpact ?? 0) > 0.5;
+        const wallContact =
+          curAbsLat > curHalfW + 2.8 ||
+          hadWallImpact ||
+          (deltaAero > 0.02 && !hadCarImpact && curAbsLat > curHalfW + 1.1);
+
+        if ((car.spawnGhostTimer ?? 0) <= 0 && ((car.lastCollisionImpact ?? 0) >= 10.5 || (deltaAero > 1.8 && !wallContact))) {
+          carCrashes++;
+          break;
+        }
+
+        if (wallContact) {
+          consecutiveWallSteps++;
+          if (consecutiveWallSteps === 1) wallScrapeCount++;
+        } else {
+          consecutiveWallSteps = 0;
+        }
+        if ((wallContact && deltaAero > 2.5) || consecutiveWallSteps >= 18 || curAbsLat > curHalfW + 7.0 || wallScrapeCount >= 5) {
+          wallCrashes++;
+          break;
+        }
+
+        const headingX = Math.sin(car.heading);
+        const headingZ = Math.cos(car.heading);
+        let boxHit = false;
+        for (const b of bots) {
+          const other = b.car;
+          const dx = other.x - car.x;
+          const dz = other.z - car.z;
+          const aheadDist = dx * headingX + dz * headingZ;
+          const bodyLat = Math.abs(-dx * headingZ + dz * headingX);
+          const latSep = Math.min(Math.abs(other.lateralOffset - car.lateralOffset), bodyLat);
+          const closing = car.speed - other.speed;
+          const isBumpDraft =
+            Math.abs(sp.curvature ?? 0) < 0.008 &&
+            aheadDist > 1.5 &&
+            aheadDist < 5.2 &&
+            latSep < 1.4 &&
+            closing < 5.5 &&
+            other.carSpec.classId === car.carSpec.classId;
+          if ((car.spawnGhostTimer ?? 0) <= 0 && !isBumpDraft && Math.abs(aheadDist) < 4.1 && latSep < 1.72 && closing > 3.5) {
+            boxHit = true;
+            break;
+          }
+
+          let dtOther = other.trackT - car.trackT;
+          if (dtOther > 0.5) dtOther -= 1;
+          if (dtOther < -0.5) dtOther += 1;
+          const signedDist = dtOther * trackLen;
+          if (
+            (car.spawnGhostTimer ?? 0) <= 0 &&
+            b.prevSignedDist > 0 &&
+            b.prevSignedDist < 35 &&
+            signedDist <= -1.5 &&
+            signedDist > -20 &&
+            !wallContact &&
+            !isOff
+          ) {
+            cleanOvertakes++;
+          }
+          b.prevSignedDist = signedDist;
+        }
+        if (boxHit) {
+          carCrashes++;
+          break;
+        }
+
+        if (step > 120 && car.speed < 1.5) {
+          consecutiveStallSteps++;
+          if (consecutiveStallSteps >= 60) {
+            wallCrashes++;
+            break;
+          }
+        } else {
+          consecutiveStallSteps = 0;
+        }
+      }
+
+      const nSteps = Math.max(1, step);
+      results.push({
+        trackId: pair.trackId,
+        carId: cId,
+        carClass,
+        survived: carCrashes === 0 && wallCrashes === 0 && step >= scenarioSteps,
+        cleanOvertakes,
+        carCrashes,
+        wallCrashes,
+        avgSpeedKmh: Number(((totalSpeedMps / nSteps) * 3.6).toFixed(1)),
+        fullThrottlePct: Number(((fullThrottleSteps / nSteps) * 100).toFixed(1)),
+        pedalOverlapPct: Number(((pedalOverlapSteps / nSteps) * 100).toFixed(1)),
+        offTrackPct: Number(((offTrackSteps / nSteps) * 100).toFixed(1)),
+        steps: nSteps,
       });
     }
 
@@ -1354,6 +1714,12 @@ function runStepBatch(actions: number[][] | Float32Array): {
 
       const prevT = slot.car.trackT;
       const prevDmg = slot.car.aeroDamage;
+      slot.car.lastCollisionImpact = 0;
+      slot.car.lastWallImpact = 0;
+      for (let b = 0; b < slot.traffic.length; b++) {
+        slot.traffic[b].car.lastCollisionImpact = 0;
+        slot.traffic[b].car.lastWallImpact = 0;
+      }
 
       for (let s = 0; s < SUBSTEPS; s++) {
         // Step traffic / self-play cars first
@@ -1438,7 +1804,12 @@ function runStepBatch(actions: number[][] | Float32Array): {
       }
       const offTrack = isPastKerb;
       const deltaAero = Math.max(0, slot.car.aeroDamage - prevDmg);
-      const wallContact = absLat > halfW + 2.8 || deltaAero > 0.02;
+      const hadCarImpact = (slot.car.lastCollisionImpact ?? 0) >= 6.5;
+      const hadWallImpact = (slot.car.lastWallImpact ?? 0) > 0.5;
+      const wallContact =
+        absLat > halfW + 2.8 ||
+        hadWallImpact ||
+        (deltaAero > 0.02 && !hadCarImpact && absLat > halfW + 1.1);
       let wallScrapePenalty = 0;
 
       if (wallContact) {
@@ -1454,9 +1825,10 @@ function runStepBatch(actions: number[][] | Float32Array): {
         slot.consecutiveWallSteps = 0;
       }
 
-      // Check car-to-car proximity, forward-cone TTC penalty, clean overtakes, spawn-ghost overlap, and physical contact
+      // Check car-to-car proximity, lane-aware forward TTC, proactive open-lane passing, spawn-ghost overlap, and OBB contact
       let carContact = false;
       let ghostOverlap = false;
+      let sameLaneAheadBlocked = false;
       let closeProximityPenalty = 0;
       let ghostOverlapPenaltySum = 0;
       let ttcPenaltySum = 0;
@@ -1464,6 +1836,7 @@ function runStepBatch(actions: number[][] | Float32Array): {
       const ttcWeight = rewardWeights.ttcPenalty ?? 0;
       const overtakeWeight = rewardWeights.cleanOvertakeBonus ?? 0;
       const altLineOvertakeWeight = rewardWeights.alternateLineOvertakeBonus ?? 0;
+      const overtakeSetupWeight = rewardWeights.overtakeSetupBonus ?? 0;
       const ghostOverlapWeight = rewardWeights.ghostOverlapPenalty ?? 0;
       const bumpDraftWeight = rewardWeights.bumpDraftBonus ?? 0;
       const headingX = Math.sin(slot.car.heading);
@@ -1484,6 +1857,10 @@ function runStepBatch(actions: number[][] | Float32Array): {
         Math.abs(spAhead65?.curvature ?? 0) < 0.012 &&
         !isPastKerb;
 
+      if (egoGhost <= 0 && (slot.car.lastCollisionImpact ?? 0) >= 10.5) {
+        carContact = true;
+      }
+
       for (let b = 0; b < slot.traffic.length; b++) {
         const bot = slot.traffic[b];
         const other = bot.car;
@@ -1491,8 +1868,11 @@ function runStepBatch(actions: number[][] | Float32Array): {
         const pairGhosted = egoGhost > 0 || otherGhost > 0;
         const dx = other.x - slot.car.x;
         const dz = other.z - slot.car.z;
-        const distSq = dx * dx + dz * dz;
         const aheadDist = dx * headingX + dz * headingZ;
+        const bodyLatSep = Math.abs(-dx * headingZ + dz * headingX);
+        const trackLatSep = Math.abs(other.lateralOffset - slot.car.lateralOffset);
+        const prevTrackLatSep = Math.abs(other.lateralOffset - (slot.prevLat ?? slot.car.lateralOffset));
+        const effLatSep = Math.abs(aheadDist) < 8.5 ? Math.min(trackLatSep, bodyLatSep) : trackLatSep;
         const closingSpeed = slot.car.speed - other.speed;
 
         // Check if ego is tucked cleanly behind a same-class car on a straightaway (bump-draft cone)
@@ -1503,7 +1883,7 @@ function runStepBatch(actions: number[][] | Float32Array): {
           aheadDist < 18.0 &&
           other.carSpec.classId === slot.car.carSpec.classId &&
           other.speed > 32.0 &&
-          Math.abs(other.lateralOffset - slot.car.lateralOffset) < 1.9 &&
+          trackLatSep < 1.9 &&
           closingSpeed < 4.8 &&
           closingSpeed > -6.0
         ) {
@@ -1513,13 +1893,17 @@ function runStepBatch(actions: number[][] | Float32Array): {
           }
         }
 
-        if (distSq < 6.25) {
+        if (aheadDist > 0.5 && aheadDist < 40.0 && effLatSep < 2.35 && !isCleanStraightDraft) {
+          sameLaneAheadBlocked = true;
+        }
+
+        const inObbOverlap = Math.abs(aheadDist) < 4.35 && effLatSep < 1.88;
+        if (inObbOverlap) {
           if (!pairGhosted) {
             // Allow gentle nose-to-tail bump drafting on clear straights (matches resolveCarCollisions isBumpDraft)
-            if (isCleanStraightDraft && closingSpeed < 4.5 && Math.abs(other.lateralOffset - slot.car.lateralOffset) < 1.35) {
+            if (isCleanStraightDraft && closingSpeed < 4.8 && effLatSep < 1.40) {
               bumpDraftBonusSum += bumpDraftWeight * 2.0;
-            } else {
-              // Within 2.5m center-to-center (solid cars) = physical collision
+            } else if (closingSpeed > 1.2 || (dx * dx + dz * dz) < 5.8) {
               carContact = true;
               break;
             }
@@ -1532,24 +1916,51 @@ function runStepBatch(actions: number[][] | Float32Array): {
             const escalation = 0.5 + 2.0 * ghostProgress * ghostProgress;
             const basePenalty = ghostOverlapWeight > 0 ? ghostOverlapWeight : 0.6;
             ghostOverlapPenaltySum += basePenalty * escalation;
-            closeProximityPenalty += 3.5 * rewardWeights.closeProximity;
+            closeProximityPenalty += 3.0 * rewardWeights.closeProximity;
           }
         } else if (isCleanStraightDraft && aheadDist < 15.0) {
           // Reward holding a close straightaway tow instead of timidly braking 10-15m behind
           bumpDraftBonusSum += bumpDraftWeight;
-        } else if (distSq < 36.0) {
-          // Soft warning zone (2.5m..6.0m) stays active even while ghosted to guide clean lane selection
-          const dist = Math.sqrt(distSq);
-          closeProximityPenalty += (6.0 - dist) * rewardWeights.closeProximity;
+        } else {
+          // Anisotropic elliptical buffer (6.2m long x 2.40m lat): zero penalty when passing cleanly side-by-side (>=2.4m lateral gap)
+          const ellip = (aheadDist * aheadDist) / (6.2 * 6.2) + (effLatSep * effLatSep) / (2.40 * 2.40);
+          if (ellip < 1.0) {
+            closeProximityPenalty += (1.0 - Math.sqrt(ellip)) * 3.0 * rewardWeights.closeProximity;
+          }
         }
 
-        // Forward-cone Time-To-Collision (TTC) closing penalty within 14m (suppressed during clean straight bump-draft)
-        if (ttcWeight > 0 && distSq < 196.0 && !isCleanStraightDraft) {
-          if (aheadDist > 0) {
-            const dist = Math.sqrt(distSq);
-            if (dist < 14.0 && closingSpeed > 1.5) {
-              ttcPenaltySum += ttcWeight * (closingSpeed / Math.max(2.0, dist));
-            }
+        // Lane-aware forward Time-To-Collision (TTC) penalty: drops smoothly to 0 once ego pulls into a clear passing lane (effLatSep >= 2.55m)
+        const laneBlock = Math.max(0, Math.min(1, (2.55 - effLatSep) / 0.95));
+        if (ttcWeight > 0 && laneBlock > 0 && aheadDist > 0 && aheadDist < 22.0 && !isCleanStraightDraft && closingSpeed > 1.5) {
+          ttcPenaltySum += ttcWeight * laneBlock * (closingSpeed / Math.max(2.5, aheadDist - 3.5));
+        }
+
+        // Proactive open-lane passing setup & wall-safe lateral escape shaping (never rewards steering into barriers)
+        // Triggers both when closing AND when stuck within 22m behind a slower rival matching its speed!
+        if (
+          overtakeSetupWeight > 0 &&
+          !pairGhosted &&
+          aheadDist > 2.5 &&
+          aheadDist < 48.0 &&
+          (closingSpeed > 0.2 || aheadDist < 22.0) &&
+          !isCleanStraightDraft &&
+          !isPastKerb &&
+          !wallContact &&
+          slot.car.speed > 16.0 &&
+          forwardMeters > 0
+        ) {
+          const safeFromWall = absLat < halfW * 0.72 && (absLat <= prevAbsLat || absLat < halfW * 0.58);
+          if (trackLatSep < 2.85 && safeFromWall && Math.abs(sp.curvature ?? 0) < 0.016) {
+            const latEscapeDelta = Math.max(-0.4, Math.min(0.4, trackLatSep - prevTrackLatSep));
+            const urgeScale = Math.max(0.45, Math.min(1.0, closingSpeed / 7.0));
+            overtakeBonusSum += 0.26 * latEscapeDelta * urgeScale;
+          }
+          if (effLatSep >= 2.45 && absLat < halfW * 0.80 && aheadDist < 36.0 && (closingSpeed > 0.5 || slot.car.speed > other.speed)) {
+            const passCommit = throttle * throttle * Math.max(0, 1.0 - brake * 2.0);
+            overtakeBonusSum +=
+              overtakeSetupWeight *
+              (0.35 + 1.15 * passCommit) *
+              Math.max(0.5, Math.min(1.25, (slot.car.speed - other.speed + 2.5) / 10.0));
           }
         }
 
@@ -1562,9 +1973,9 @@ function runStepBatch(actions: number[][] | Float32Array): {
           if (
             !pairGhosted &&
             bot.prevSignedDist > 0 &&
-            bot.prevSignedDist < 30 &&
+            bot.prevSignedDist < 32 &&
             signedDist <= 0 &&
-            signedDist > -15 &&
+            signedDist > -16 &&
             !wallContact &&
             !isPastKerb
           ) {
@@ -1660,15 +2071,17 @@ function runStepBatch(actions: number[][] | Float32Array): {
 
       const steerJerk = Math.abs(steer - slot.prevSteer);
       reward -= rewardWeights.steerJerk * steerJerk * steerJerk;
-      reward -= rewardWeights.throttleBrakeOverlap * (throttle * brake);
+      // Straightaway pedal overlap has zero trail-brake benefit (physics trailBrakeBonus requires |steer| > 0.2)
+      const overlapMult = Math.abs(steer) < 0.22 ? 2.4 : 1.0;
+      reward -= rewardWeights.throttleBrakeOverlap * overlapMult * (throttle * brake);
 
-      // Anti-caution pace shaping: time cost + super-linear speed reward + clear-straight full-throttle commitment
+      // Anti-caution pace shaping: time cost + super-linear speed reward + smooth clear-straight full-throttle commitment
       const timeCost = rewardWeights.timeStepPenalty ?? 0;
       if (timeCost > 0) {
         reward -= timeCost;
       }
       const speedRatioBonusW = rewardWeights.speedRatioBonus ?? 0;
-      if (speedRatioBonusW > 0 && !isPastKerb && !wallContact && forwardMeters > 0) {
+      if (speedRatioBonusW > 0 && !isPastKerb && !wallContact && !sameLaneAheadBlocked && forwardMeters > 0) {
         const topMs = Math.max(40, getCarTopSpeedMs(slot.carId));
         const ratio = Math.min(1.15, slot.car.speed / topMs);
         reward += speedRatioBonusW * ratio * ratio;
@@ -1677,19 +2090,32 @@ function runStepBatch(actions: number[][] | Float32Array): {
       const strBrkW = rewardWeights.straightBrakePenalty ?? 0;
       if ((strThrW > 0 || strBrkW > 0) && !isPastKerb && !wallContact && slot.car.speed > 20) {
         const tLen = Math.max(200, slot.track.totalLength);
-        const sAhead50 = sampleTrackAtT(slot.track, slot.car.trackT + 50 / tLen);
-        const sAhead120 = sampleTrackAtT(slot.track, slot.car.trackT + 120 / tLen);
+        const brakeHorizon =
+          Math.max(115, Math.min(310, (slot.car.speed * slot.car.speed) / 36.0 + 50.0)) *
+          (1 + slot.episodeWetness * 0.35);
+        const sAhead45 = sampleTrackAtT(slot.track, slot.car.trackT + 45 / tLen);
+        const sAheadP1 = sampleTrackAtT(slot.track, slot.car.trackT + (brakeHorizon * 0.40) / tLen);
+        const sAheadP2 = sampleTrackAtT(slot.track, slot.car.trackT + (brakeHorizon * 0.70) / tLen);
+        const sAheadFar = sampleTrackAtT(slot.track, slot.car.trackT + brakeHorizon / tLen);
         const clearStraight =
-          Math.abs(sp.curvature ?? 0) < 0.006 &&
-          Math.abs(sAhead50.curvature ?? 0) < 0.008 &&
-          Math.abs(sAhead120.curvature ?? 0) < 0.011 &&
-          closeProximityPenalty <= 0.001;
+          Math.abs(sp.curvature ?? 0) < 0.0055 &&
+          Math.abs(sAhead45.curvature ?? 0) < 0.0070 &&
+          Math.abs(sAheadP1.curvature ?? 0) < 0.0075 &&
+          Math.abs(sAheadP2.curvature ?? 0) < 0.0080 &&
+          Math.abs(sAheadFar.curvature ?? 0) < 0.0085 &&
+          !sameLaneAheadBlocked;
         if (clearStraight) {
-          if (strThrW > 0 && throttle >= 0.98 && brake <= 0.005) {
-            reward += strThrW;
+          if (strThrW > 0) {
+            // Smooth continuous gradient from partial throttle -> full throttle + penalty for lifting on open straights
+            reward += strThrW * (throttle * throttle * Math.max(0, 1.0 - brake * 2.0));
+            if (throttle >= 0.97 && brake <= 0.01) {
+              reward += strThrW * 0.45;
+            } else if (throttle < 0.94 && slot.car.speed > 24.0) {
+              reward -= strThrW * 0.95 * (0.94 - throttle);
+            }
           }
-          if (strBrkW > 0 && brake > 0.02) {
-            reward -= strBrkW * (0.4 + brake);
+          if (strBrkW > 0 && brake > 0.015) {
+            reward -= strBrkW * (0.40 + brake * 1.5);
           }
         }
       }
@@ -1715,24 +2141,31 @@ function runStepBatch(actions: number[][] | Float32Array): {
       let wallCrash = false;
       let completedLapTime: number | null = null;
 
+      if (forwardMeters > 0) {
+        slot.distanceTraveledMeters += forwardMeters;
+      }
+
       if (prevT > 0.85 && slot.car.trackT < 0.15 && slot.stepsInEpisode > 150) {
         slot.lapsCompleted++;
-        const lapTime = slot.car.lastLapTime ?? 0;
+        const lapTime = slot.car.lastLapTime ?? (slot.stepsInEpisode * POLICY_DT);
+        const fullDistanceDone = slot.distanceTraveledMeters >= 0.90 * slot.track.totalLength;
         const lapBonus = rewardWeights.lapCompletionBonus ?? 0;
         const lapPaceBonusW = rewardWeights.lapPaceBonus ?? 0;
-        if (lapBonus > 0 && slot.wallScrapes <= 2) {
+        if (lapBonus > 0 && fullDistanceDone && slot.wallScrapes <= 2) {
           reward += lapBonus;
         }
-        if (lapPaceBonusW > 0 && lapTime >= 20 && slot.wallScrapes <= 2) {
+        if (lapPaceBonusW > 0 && fullDistanceDone && lapTime >= 20 && slot.wallScrapes <= 2) {
           const avgLapSpeedMs = slot.track.totalLength / lapTime;
           const topMs = Math.max(40, getCarTopSpeedMs(slot.carId));
           const paceRatio = Math.min(1.0, avgLapSpeedMs / (topMs * 0.78));
           reward += lapPaceBonusW * paceRatio * paceRatio;
         }
-        if (slot.lapsCompleted >= 2 && lapTime >= 20) {
+        if ((slot.lapsCompleted >= 2 || fullDistanceDone) && lapTime >= 20) {
           completedLapTime = lapTime;
-          done = true;
-          truncated = true; // Clean finish is a time/lap truncation, not a crash death
+          if (slot.lapsCompleted >= 2) {
+            done = true;
+            truncated = true; // Clean finish is a time/lap truncation, not a crash death
+          }
         }
       }
 
@@ -1745,7 +2178,7 @@ function runStepBatch(actions: number[][] | Float32Array): {
 
       // Terminal crash conditions
       const hardWallCrash =
-        deltaAero > 2.5 ||
+        (wallContact && deltaAero > 2.5) ||
         slot.consecutiveWallSteps >= 18 ||
         absLat > halfW + 7.0 ||
         slot.wallScrapes >= maxScrapes;

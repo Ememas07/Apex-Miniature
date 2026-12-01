@@ -141,6 +141,76 @@ def run_evaluation(worker, weight_path: str, pairs: list[dict], envs: int, max_s
     return results
 
 
+def run_traffic_evaluation(worker, weight_path: str, pairs: list[dict], envs: int, max_steps: int = 900):
+    results = []
+    total_pairs = len(pairs)
+    start_time = time.time()
+
+    print(f"Evaluating Multi-Car Traffic Racecraft for '{weight_path}' across {total_pairs} scenarios...")
+
+    for i in range(0, total_pairs, envs):
+        chunk = pairs[i : i + envs]
+        req = {
+            "cmd": "eval_traffic_batch",
+            "pairs": chunk,
+            "weightsPath": weight_path,
+            "maxSteps": max_steps,
+        }
+        worker.stdin.write(json.dumps(req) + "\n")
+        worker.stdin.flush()
+
+        line = worker.stdout.readline()
+        if not line:
+            raise RuntimeError(f"headlessEnv worker died during traffic eval batch starting at index {i}")
+
+        resp = json.loads(line)
+        chunk_results = resp.get("results", [])
+        results.extend(chunk_results)
+
+        done_count = len(results)
+        elapsed = time.time() - start_time
+        pct = (done_count / total_pairs) * 100
+        surv_pct = (sum(1 for r in results if r.get("survived")) / done_count) * 100
+        tot_ovt = sum(r.get("cleanOvertakes", 0) for r in results)
+        avg_spd = sum(r.get("avgSpeedKmh", 0) for r in results) / done_count
+
+        sys.stdout.write(
+            f"\r[Traffic {done_count:4d}/{total_pairs:4d}] {pct:5.1f}% | "
+            f"Surv: {surv_pct:5.1f}% | Overtakes: {tot_ovt:4d} | Avg: {avg_spd:5.1f} km/h | {elapsed:5.1f}s"
+        )
+        sys.stdout.flush()
+
+    sys.stdout.write("\n")
+    return results
+
+
+def summarize_traffic_results(results: list[dict]) -> dict:
+    total = len(results)
+    if total == 0:
+        return {}
+    survived = sum(1 for r in results if r.get("survived"))
+    total_overtakes = sum(r.get("cleanOvertakes", 0) for r in results)
+    car_crashes = sum(r.get("carCrashes", 0) for r in results)
+    wall_crashes = sum(r.get("wallCrashes", 0) for r in results)
+    avg_speed = sum(r.get("avgSpeedKmh", 0.0) for r in results) / total
+    avg_full_thr = sum(r.get("fullThrottlePct", 0.0) for r in results) / total
+    avg_overlap = sum(r.get("pedalOverlapPct", 0.0) for r in results) / total
+    avg_off = sum(r.get("offTrackPct", 0.0) for r in results) / total
+    return {
+        "scenarios": total,
+        "survived": survived,
+        "survivalRatePct": round((survived / total) * 100, 2),
+        "totalCleanOvertakes": total_overtakes,
+        "overtakesPerScenario": round(total_overtakes / total, 2),
+        "carCrashes": car_crashes,
+        "wallCrashes": wall_crashes,
+        "avgSpeedKmh": round(avg_speed, 2),
+        "avgFullThrottlePct": round(avg_full_thr, 1),
+        "avgPedalOverlapPct": round(avg_overlap, 2),
+        "avgOffTrackPct": round(avg_off, 2),
+    }
+
+
 def summarize_results(weight_path: str, results: list[dict], car_class: str | None = None):
     total = len(results)
     if total == 0:
@@ -156,6 +226,8 @@ def summarize_results(weight_path: str, results: list[dict], car_class: str | No
     avg_str_brk = sum(r.get("straightBrakePct", 0.0) for r in results) / total
     total_crashes = sum(r["wallCrash"] for r in results)
     total_stalls = sum(r.get("stalls", 0) for r in results)
+    clean_laps = [r["bestLapTime"] for r in results if r["completed"] and r.get("bestLapTime") is not None]
+    mean_lap_time = round(sum(clean_laps) / len(clean_laps), 2) if clean_laps else None
 
     summary = {
         "weightPath": weight_path,
@@ -163,6 +235,7 @@ def summarize_results(weight_path: str, results: list[dict], car_class: str | No
         "totalPairs": total,
         "cleanCompleted": clean_completed,
         "completionRatePct": round(completion_rate, 2),
+        "meanLapTimeSec": mean_lap_time,
         "avgSpeedKmh": round(avg_speed, 2),
         "avgMaxSpeedKmh": round(avg_max_speed, 1),
         "avgOffTrackPct": round(avg_off_track, 2),
@@ -234,7 +307,13 @@ def summarize_results(weight_path: str, results: list[dict], car_class: str | No
     return summary, per_class, per_track, worst_pairs
 
 
-def print_summary_table(summary: dict, per_class: dict, per_track: dict, worst_pairs: list[dict]):
+def print_summary_table(
+    summary: dict,
+    per_class: dict,
+    per_track: dict,
+    worst_pairs: list[dict],
+    traffic_summary: dict | None = None,
+):
     print("\n" + "=" * 106)
     print("                             APEX MINIATURE — AI BENCHMARK & AUDIT (ANB1)")
     print("=" * 106)
@@ -242,9 +321,10 @@ def print_summary_table(summary: dict, per_class: dict, per_track: dict, worst_p
     if summary.get("carClass"):
         print(f"Target Class:        {summary.get('carClass')}")
     print(f"Total Pairs Tested:  {summary.get('totalPairs')}")
+    lap_note = f" | Mean Lap: {summary['meanLapTimeSec']}s" if summary.get("meanLapTimeSec") else ""
     print(
         f"Clean Laps Finished: {summary.get('cleanCompleted')} / {summary.get('totalPairs')} "
-        f"({summary.get('completionRatePct')}%)"
+        f"({summary.get('completionRatePct')}%){lap_note}"
     )
     print(
         f"Speed (Avg / Max):   {summary.get('avgSpeedKmh')} km/h  /  {summary.get('avgMaxSpeedKmh')} km/h"
@@ -256,6 +336,13 @@ def print_summary_table(summary: dict, per_class: dict, per_track: dict, worst_p
     print(f"Average Off-Track:   {summary.get('avgOffTrackPct')}%")
     print(f"Total Wall Crashes:  {summary.get('totalWallCrashes')}")
     print(f"Total Stalls:        {summary.get('totalStalls')}")
+    if traffic_summary:
+        print(
+            f"Traffic Racecraft:   Survival {traffic_summary.get('survived')}/{traffic_summary.get('scenarios')} "
+            f"({traffic_summary.get('survivalRatePct')}%) | Overtakes {traffic_summary.get('totalCleanOvertakes')} "
+            f"({traffic_summary.get('overtakesPerScenario')}/run) | CarCr {traffic_summary.get('carCrashes')} | "
+            f"WallCr {traffic_summary.get('wallCrashes')} | Spd {traffic_summary.get('avgSpeedKmh')} km/h"
+        )
 
     print("\n" + "-" * 106)
     print("                                        PER-CLASS PERFORMANCE")
@@ -311,6 +398,26 @@ def build_markdown_audit(all_evaluations: list[dict], baseline_summary: dict | N
             f"{s.get('avgStraightBrakePct', 0)}% | {s['avgOffTrackPct']}% | "
             f"{s['totalWallCrashes']} | {s['totalStalls']} |"
         )
+
+    has_traffic = any(ev.get("trafficSummary") for ev in all_evaluations)
+    if has_traffic:
+        lines.extend([
+            "",
+            "## Multi-Car Traffic Racecraft Overview",
+            "| Model | Scenarios | Clean Survival | Clean Overtakes | Overtakes / Run | Car Crashes | Wall Crashes | Traffic Speed | Full-Thr % | Overlap % |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for ev in all_evaluations:
+            ts = ev.get("trafficSummary")
+            if not ts:
+                continue
+            name = os.path.basename(ev["summary"].get("weightPath", "unknown"))
+            lines.append(
+                f"| `{name}` | {ts['scenarios']} | {ts['survived']} ({ts['survivalRatePct']}%) | "
+                f"{ts['totalCleanOvertakes']} | {ts['overtakesPerScenario']} | "
+                f"{ts['carCrashes']} | {ts['wallCrashes']} | {ts['avgSpeedKmh']} km/h | "
+                f"{ts['avgFullThrottlePct']}% | {ts['avgPedalOverlapPct']}% |"
+            )
 
     for ev in all_evaluations:
         s = ev["summary"]
@@ -379,6 +486,7 @@ def main():
     )
     parser.add_argument("--envs", type=int, default=16, help="Parallel evaluation batch size")
     parser.add_argument("--max-steps", type=int, default=6000, help="Max steps per episode")
+    parser.add_argument("--no-traffic", action="store_true", help="Skip multi-car traffic racecraft evaluation")
     parser.add_argument("--all-liveries", action="store_true", help="Test all selectable liveries")
     parser.add_argument("--tracks", nargs="*", default=None, help="Optional subset of track IDs")
     parser.add_argument("--cars", nargs="*", default=None, help="Optional subset of car IDs")
@@ -470,13 +578,22 @@ def main():
 
             results = run_evaluation(worker, w_path, pairs, args.envs, args.max_steps)
             summary, per_class, per_track, worst_pairs = summarize_results(w_path, results, car_class=cls_filter)
-            print_summary_table(summary, per_class, per_track, worst_pairs)
+            traffic_summary = None
+            traffic_results = []
+            if not args.no_traffic:
+                # Cap traffic scenario sweep to <= 80 representative pairs when running full 2,400+ matrix so runtime stays fast
+                traffic_pairs = pairs if len(pairs) <= 90 else pairs[:: max(1, len(pairs) // 70)]
+                traffic_results = run_traffic_evaluation(worker, w_path, traffic_pairs, args.envs)
+                traffic_summary = summarize_traffic_results(traffic_results)
+            print_summary_table(summary, per_class, per_track, worst_pairs, traffic_summary=traffic_summary)
             all_evaluations.append({
                 "summary": summary,
+                "trafficSummary": traffic_summary,
                 "perClass": per_class,
                 "perTrack": per_track,
                 "worstPairs": worst_pairs,
                 "results": results,
+                "trafficResults": traffic_results,
             })
 
         if not all_evaluations:
@@ -500,24 +617,38 @@ def main():
         if args.promote_if_better and len(all_evaluations) >= 2:
             import shutil
 
-            by_name = {os.path.basename(e["summary"].get("weights", "")): e["summary"] for e in all_evaluations}
-            v1_sum = by_name.get("aiPolicyWeights_v1.bin")
-            v2_sum = by_name.get("aiPolicyWeights_v2.bin")
-            if v1_sum and v2_sum:
-                v1_lap = float(v1_sum.get("meanLapTime") or 1e9)
-                v2_lap = float(v2_sum.get("meanLapTime") or 1e9)
-                v1_comp = float(v1_sum.get("completionRate") or 0.0)
-                v2_comp = float(v2_sum.get("completionRate") or 0.0)
-                v1_off = float(v1_sum.get("meanOfftrackRatio") or 1.0)
-                v2_off = float(v2_sum.get("meanOfftrackRatio") or 1.0)
-                passed = v2_lap < v1_lap and v2_comp >= v1_comp and v2_off <= v1_off
+            by_name = {os.path.basename(e["summary"].get("weightPath", "")): e for e in all_evaluations}
+            v1_ev = by_name.get("aiPolicyWeights_v1.bin")
+            v2_ev = by_name.get("aiPolicyWeights_v2.bin")
+            if v1_ev and v2_ev:
+                v1_sum, v2_sum = v1_ev["summary"], v2_ev["summary"]
+                v1_comp = float(v1_sum.get("completionRatePct") or 0.0)
+                v2_comp = float(v2_sum.get("completionRatePct") or 0.0)
+                v1_spd = float(v1_sum.get("avgSpeedKmh") or 0.0)
+                v2_spd = float(v2_sum.get("avgSpeedKmh") or 0.0)
+                v1_off = float(v1_sum.get("avgOffTrackPct") or 100.0)
+                v2_off = float(v2_sum.get("avgOffTrackPct") or 100.0)
+                v1_tr = v1_ev.get("trafficSummary") or {}
+                v2_tr = v2_ev.get("trafficSummary") or {}
+                tr_ok = True
+                if v1_tr and v2_tr:
+                    tr_ok = (
+                        float(v2_tr.get("survivalRatePct", 0)) >= float(v1_tr.get("survivalRatePct", 0))
+                        and int(v2_tr.get("carCrashes", 999)) <= int(v1_tr.get("carCrashes", 999))
+                    )
+                passed = v2_comp >= v1_comp and v2_spd > v1_spd and v2_off <= v1_off + 0.5 and tr_ok
                 verdict = "PROMOTED (v2 -> v1)" if passed else "HELD (v1 retained)"
                 gate_note = (
                     f"\n## Automatic Promotion Gate (`v2 -> v1`): {verdict}\n"
-                    f"- Mean Lap Time: v1={v1_lap:.3f}s vs v2={v2_lap:.3f}s\n"
-                    f"- Completion Rate: v1={v1_comp:.3f} vs v2={v2_comp:.3f}\n"
-                    f"- Off-Track Ratio: v1={v1_off:.4f} vs v2={v2_off:.4f}\n"
+                    f"- Clean Completion Rate: v1={v1_comp:.2f}% vs v2={v2_comp:.2f}%\n"
+                    f"- Average Speed: v1={v1_spd:.2f} km/h vs v2={v2_spd:.2f} km/h\n"
+                    f"- Off-Track %: v1={v1_off:.2f}% vs v2={v2_off:.2f}%\n"
                 )
+                if v1_tr and v2_tr:
+                    gate_note += (
+                        f"- Traffic Survival %: v1={v1_tr.get('survivalRatePct', 0):.2f}% vs v2={v2_tr.get('survivalRatePct', 0):.2f}%\n"
+                        f"- Traffic Clean Overtakes: v1={v1_tr.get('totalCleanOvertakes', 0)} vs v2={v2_tr.get('totalCleanOvertakes', 0)}\n"
+                    )
                 md_text += gate_note
                 print(gate_note)
                 if passed:

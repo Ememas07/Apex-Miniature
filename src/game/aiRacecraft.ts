@@ -1476,23 +1476,29 @@ export function buildAiNeuralTelemetrySnapshot(params: {
     mistakeActive,
   } = params;
 
-  // Obs indices [6..13] are the 8 lookahead curvature probes
+  // Obs indices [10, 12, ..., 24] are the 8 lookahead curvature probes
   const lookaheadCurvatures: number[] = [];
   for (let i = 0; i < 8; i++) {
-    lookaheadCurvatures.push(Number((obs[6 + i] ?? 0).toFixed(3)));
+    lookaheadCurvatures.push(Number((obs[10 + i * 2] ?? 0).toFixed(3)));
   }
 
-  // Obs indices [23..42] are 4 traffic radar slots x 5 floats (occupied, relLong/80, relLat/15, relSpeed/40, classDiff)
+  // Obs indices [26..41] are 4 traffic radar slots x 4 floats (relLong/80, relLat/halfW, relSpeed/50, sameClass), padded with [1, 0, 0, 0]
   const radarSlots = [];
   for (let s = 0; s < 4; s++) {
-    const base = 23 + s * 5;
-    const occupied = (obs[base] ?? 0) > 0.5;
+    const base = 26 + s * 4;
+    const rLong = obs[base] ?? 1;
+    const rLat = obs[base + 1] ?? 0;
+    const rSpd = obs[base + 2] ?? 0;
+    const sameCls = obs[base + 3] ?? 0;
+    const occupied =
+      base + 3 < obs.length &&
+      !(Math.abs(rLong - 1) < 1e-4 && Math.abs(rLat) < 1e-4 && Math.abs(rSpd) < 1e-4 && Math.abs(sameCls) < 1e-4);
     radarSlots.push({
       occupied,
-      relLongM: occupied ? Math.round((obs[base + 1] ?? 0) * 80) : 0,
-      relLatM: occupied ? Number(((obs[base + 2] ?? 0) * 15).toFixed(1)) : 0,
-      relSpeedMs: occupied ? Number(((obs[base + 3] ?? 0) * 40).toFixed(1)) : 0,
-      classDiff: occupied ? Number((obs[base + 4] ?? 0).toFixed(2)) : 0,
+      relLongM: occupied ? Math.round(rLong * 80) : 0,
+      relLatM: occupied ? Number((rLat * 7).toFixed(1)) : 0,
+      relSpeedMs: occupied ? Number((rSpd * 50).toFixed(1)) : 0,
+      classDiff: occupied ? (sameCls > 0.5 ? 0 : 1) : 0,
     });
   }
 

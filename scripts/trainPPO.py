@@ -161,8 +161,8 @@ VARIANTS = {
         },
     },
     "v2": {
-        "name": "v2_racecraft_master",
-        "description": "V2 Section 4 Racecraft & Turn-1 Master: 59-dim obs, 3x192 ResMLP LN+ObsNorm, Turn-1 cold-tire braking discipline, multi-class traffic & blue-flag passing, defensive racecraft & wet crossovers",
+        "name": "v2_optimal_master",
+        "description": "V2 Optimal Fast & Traffic-Aware Master (ANB1 v3): 59-dim physics-aware obs, 3x192 ResMLP LN+ObsNorm, trail-brake-preserving zero-overlap pedal hygiene, calibrated current-physics braking, full-throttle straight commitment & lane-aware multi-class racecraft",
         "obs_dim": 59,
         "hidden_dim": 192,
         "num_hidden_layers": 3,
@@ -171,6 +171,7 @@ VARIANTS = {
         "activation": "tanh",
         "ortho_init": True,
         "use_obs_norm": True,
+        "pedal_mode": "independent",
         "obs_config": OBS_CONFIG_V7_TECHNICAL,
         "default_envs": 96,
         "default_steps": 512,
@@ -178,64 +179,74 @@ VARIANTS = {
         "default_updates": 2500,
         "gamma": 0.997,
         "gae_lambda": 0.96,
-        "actor_lr_start": 2.4e-4,
-        "critic_lr_start": 4.6e-4,
+        "actor_lr_start": 1.1e-4,
+        "critic_lr_start": 3.6e-4,
         "lr_end": 1.0e-5,
         "lr_schedule": "cosine",
-        "ent_start": 0.0095,
-        "ent_end": 0.0009,
-        "max_std_start": 0.42,
-        "max_std_end": 0.075,
-        "action_bound_coef": 0.02,
+        "ent_start": 0.0032,
+        "ent_end": 0.00025,
+        "max_std_start": 0.16,
+        "max_std_end": 0.032,
+        "action_bound_coef": 0.010,
+        "action_bound_margin": 1.45,
         "vf_clip": 0.2,
-        "target_kl": 0.020,
+        "target_kl": 0.015,
         "adaptive_tracks": True,
-        "checkpoint_metric": "composite",
+        "checkpoint_metric": "optimal",
         "weights": os.path.join(POLICIES_BIN_DIR, "aiPolicyWeights_v2.bin"),
         "backup": os.path.join("audit", "aiPolicyWeights_v2.best.bin"),
         "pool_dir": os.path.join("audit", "selfplay_pool_v2"),
-        "curriculum": "v2_racecraft_3phase",
+        "curriculum": "v2_optimal_3phase",
+        "traffic_mix": {"soloRatio": 0.45, "scriptedRatio": 0.37, "selfplayRatio": 0.18},
         "env_options": {
             "obsDim": 59,
+            "pedalMode": "independent",
+            "fullLapMode": True,
             "advancedPhysicsRandomization": True,
-            "wetEpisodeRatio": 0.32,
-            "brakingZoneSpawnRatio": 0.42,
-            "tightPackRatio": 0.34,
-            "multiLineTrafficRatio": 0.65,
-            "startScenarioRatio": 0.24,
-            "rollingStartRatio": 0.40,
-            "technicalTrackBoost": 2.7,
-            "spawnGhostSeconds": 1.7,
+            "wetEpisodeRatio": 0.06,
+            "brakingZoneSpawnRatio": 0.20,
+            "tightPackRatio": 0.12,
+            "multiLineTrafficRatio": 0.35,
+            "startScenarioRatio": 0.05,
+            "rollingStartRatio": 0.45,
+            "technicalTrackBoost": 3.2,
+            "spawnGhostSeconds": 0.85,
             "enableCarPhysicsCollisions": True,
         },
         "rewards": {
-            "forwardProgress": 0.52,
-            "closeProximity": 0.13,
-            "minSpeedThreshold": 14.0,
-            "minSpeedPenalty": 0.10,
-            "floorSpeedThreshold": 7.5,
-            "floorSpeedPenalty": 0.40,
-            "offTrackBase": 1.85,
-            "offTrackSlope": 0.58,
-            "steerJerk": 0.10,
-            "throttleBrakeOverlap": 0.28,
-            "carCrash": 29.0,
-            "wallCrash": 35.0,
-            "wallScrapeBase": 1.60,
-            "wallScrapeDamageScale": 0.95,
-            "wallScrapeCap": 5.2,
+            "forwardProgress": 0.65,
+            "timeStepPenalty": 0.30,
+            "speedRatioBonus": 0.56,
+            "straightFullThrottleBonus": 0.42,
+            "straightBrakePenalty": 0.78,
+            "closeProximity": 0.12,
+            "minSpeedThreshold": 15.0,
+            "minSpeedPenalty": 0.14,
+            "floorSpeedThreshold": 8.0,
+            "floorSpeedPenalty": 0.45,
+            "offTrackBase": 2.65,
+            "offTrackSlope": 0.80,
+            "steerJerk": 0.08,
+            "throttleBrakeOverlap": 0.38,
+            "carCrash": 58.0,
+            "wallCrash": 66.0,
+            "wallScrapeBase": 3.20,
+            "wallScrapeDamageScale": 1.40,
+            "wallScrapeCap": 7.5,
             "maxWallScrapes": 3,
-            "lapCompletionBonus": 26.0,
-            "cornerSurvivalBonus": 0.13,
-            "cleanOvertakeBonus": 5.2,
-            "alternateLineOvertakeBonus": 3.4,
-            "bumpDraftBonus": 0.15,
-            "ghostOverlapPenalty": 2.2,
+            "lapCompletionBonus": 60.0,
+            "lapPaceBonus": 80.0,
+            "cornerSurvivalBonus": 0.18,
+            "cleanOvertakeBonus": 22.0,
+            "alternateLineOvertakeBonus": 11.0,
+            "overtakeSetupBonus": 0.38,
+            "bumpDraftBonus": 0.18,
+            "ghostOverlapPenalty": 2.5,
             "stallStopSpeed": 2.0,
-            "ttcPenalty": 0.50,
-            "brakeLockupPenalty": 0.30,
-            "tireOverheatPenalty": 0.16,
-            "gravelPenalty": 0.95,
+            "ttcPenalty": 0.28,
+            "brakeLockupPenalty": 0.34,
+            "tireOverheatPenalty": 0.14,
+            "gravelPenalty": 1.45,
         },
     },
     "starts": {
@@ -403,7 +414,7 @@ VARIANTS = {
 # Alias map for convenient variant naming
 VARIANT_ALIASES = {
     "1": "v1", "v1": "v1", "v1_physics_master": "v1", "v9_2": "v1", "physics": "v1",
-    "2": "v2", "v2": "v2", "v2_racecraft_master": "v2", "racecraft": "v2", "s4": "v2",
+    "2": "v2", "v2": "v2", "v2_optimal_master": "v2", "v2_racecraft_master": "v2", "optimal": "v2", "racecraft": "v2", "s4": "v2",
     "starts": "starts", "start": "starts", "starts_grid_launch": "starts", "launch": "starts", "grid": "starts",
     "class": "class_pace", "class_pace": "class_pace", "v4": "class_pace", "pace": "class_pace", "spa": "class_pace",
 }
@@ -753,7 +764,7 @@ def load_actor_from_bin(
             if obs_rms is not None:
                 obs_rms.mean = mean_arr
                 obs_rms.var = np.square(np.maximum(std_arr, 1e-6))
-                obs_rms.count = max(obs_rms.count, 10000.0)
+                obs_rms.count = max(obs_rms.count, 2_000_000.0)
                 obs_rms.clip = float(header.get("obsNormClip", obs_rms.clip))
 
         layers = model.get_actor_linears()
@@ -780,8 +791,8 @@ def load_actor_from_bin(
                 adapted_b = np.zeros_like(out_b)
                 adapted_w[0] = out_w[0]
                 adapted_b[0] = out_b[0]
-                adapted_w[1] = 0.5 * (out_w[1] - out_w[2])
-                adapted_b[1] = 0.5 * (out_b[1] - out_b[2])
+                adapted_w[1] = 0.58 * (out_w[1] - out_w[2])
+                adapted_b[1] = 0.58 * (out_b[1] - out_b[2])
                 out_w, out_b = adapted_w, adapted_b
             layers[h_layers].weight.copy_(torch.from_numpy(out_w).to(target_device))
             layers[h_layers].bias.copy_(torch.from_numpy(out_b).to(target_device))
@@ -1024,6 +1035,74 @@ def compute_curriculum_state(
         eo["multiLineTrafficRatio"] = 0.60
         eo["startScenarioRatio"] = 0.16
         eo["spawnGhostSeconds"] = 1.6
+        eo["enableCarPhysicsCollisions"] = True
+        return 3, {"soloRatio": solo, "scriptedRatio": scripted, "selfplayRatio": selfplay}, rew, eo
+
+    if curriculum_mode == "v2_optimal_3phase":
+        p1_end = max(1, int(round(0.35 * total_updates)))
+        p2_end = max(p1_end + 1, int(round(0.70 * total_updates)))
+        if update <= p1_end:
+            # Phase 1: Current-Physics Braking Calibration & Full-Lap Pace Foundation across all 43 circuits & 10 classes
+            rew = dict(base_rewards)
+            rew["forwardProgress"] = 0.52
+            rew["wallCrash"] = 40.0
+            rew["offTrackBase"] = 2.05
+            rew["brakeLockupPenalty"] = 0.32
+            rew["cornerSurvivalBonus"] = 0.16
+            eo = dict(base_env_options or {})
+            eo["fullLapMode"] = True
+            eo["brakingZoneSpawnRatio"] = 0.44
+            eo["startScenarioRatio"] = 0.06
+            eo["multiLineTrafficRatio"] = 0.45
+            eo["tightPackRatio"] = 0.16
+            eo["wetEpisodeRatio"] = 0.16
+            eo["spawnGhostSeconds"] = 1.8
+            eo["enableCarPhysicsCollisions"] = True
+            return 1, {"soloRatio": 0.78, "scriptedRatio": 0.14, "selfplayRatio": 0.08}, rew, eo
+        if update <= p2_end:
+            # Phase 2: Lane-Aware Multi-Class Passing, Open-Lane Slingshots & 2-Wide Corner Racecraft
+            ramp = max(0.0, min(1.0, (update - p1_end) / max(1, p2_end - p1_end)))
+            scripted = round(0.18 + 0.10 * ramp, 4)
+            selfplay = round(0.12 + 0.22 * ramp, 4)
+            solo = round(max(0.38, 1.0 - scripted - selfplay), 4)
+            rew = dict(base_rewards)
+            rew["forwardProgress"] = 0.54
+            rew["wallCrash"] = 38.0
+            rew["carCrash"] = 32.0
+            rew["cleanOvertakeBonus"] = 6.2
+            rew["alternateLineOvertakeBonus"] = 3.6
+            rew["overtakeSetupBonus"] = 0.10
+            eo = dict(base_env_options or {})
+            eo["fullLapMode"] = True
+            eo["brakingZoneSpawnRatio"] = 0.34
+            eo["startScenarioRatio"] = 0.12
+            eo["multiLineTrafficRatio"] = 0.65
+            eo["tightPackRatio"] = 0.26
+            eo["wetEpisodeRatio"] = 0.20
+            eo["spawnGhostSeconds"] = 1.6
+            eo["enableCarPhysicsCollisions"] = True
+            return 2, {"soloRatio": solo, "scriptedRatio": scripted, "selfplayRatio": selfplay}, rew, eo
+        # Phase 3: Full Optimal Mastery (35% Clean Solo Flying Pace + 65% Dense Multi-Class & Self-Play Packs)
+        ramp = max(0.0, min(1.0, (update - p2_end) / max(1, total_updates - p2_end)))
+        selfplay = round(0.34 + 0.09 * ramp, 4)
+        scripted = round(0.25 - 0.03 * ramp, 4)
+        solo = round(max(0.35, 1.0 - scripted - selfplay), 4)
+        rew = dict(base_rewards)
+        rew["forwardProgress"] = 0.55
+        rew["wallCrash"] = 38.0
+        rew["carCrash"] = 32.0
+        rew["cleanOvertakeBonus"] = 6.5
+        rew["alternateLineOvertakeBonus"] = 3.8
+        rew["overtakeSetupBonus"] = 0.11
+        rew["bumpDraftBonus"] = 0.17
+        eo = dict(base_env_options or {})
+        eo["fullLapMode"] = True
+        eo["brakingZoneSpawnRatio"] = 0.28
+        eo["startScenarioRatio"] = 0.14
+        eo["multiLineTrafficRatio"] = 0.70
+        eo["tightPackRatio"] = 0.30
+        eo["wetEpisodeRatio"] = 0.22
+        eo["spawnGhostSeconds"] = 1.5
         eo["enableCarPhysicsCollisions"] = True
         return 3, {"soloRatio": solo, "scriptedRatio": scripted, "selfplayRatio": selfplay}, rew, eo
 
@@ -1752,7 +1831,7 @@ def train_single_variant(var_key: str, args):
     cfg_actor_lr = float(cfg.get("actor_lr_start", 3e-4))
     cfg_critic_lr = float(cfg.get("critic_lr_start", 3e-4))
     critic_lr_start = args.critic_lr if args.critic_lr else cfg_critic_lr
-    actor_lr_start = args.actor_lr if args.actor_lr else (cfg_actor_lr if from_scratch else min(cfg_actor_lr, 1.2e-4))
+    actor_lr_start = args.actor_lr if args.actor_lr else (cfg_actor_lr if from_scratch else min(cfg_actor_lr, 1.6e-4))
     lr_end = float(cfg.get("lr_end", 2e-5))
     critic_lr_end = max(lr_end, critic_lr_start * 0.08)
     lr_schedule = str(cfg.get("lr_schedule", "linear"))
@@ -1799,12 +1878,13 @@ def train_single_variant(var_key: str, args):
     vf_coef = float(cfg.get("vf_coef", 0.5))
     epochs = int(cfg.get("epochs", 6))
     minibatch_size = max(1, (args.envs * steps_per_update) // 8)
-    critic_warmup_updates = 0 if from_scratch else (20 if bc_ref_actor is not None else 45)
+    critic_warmup_updates = 0 if from_scratch else (16 if bc_ref_actor is not None else 18)
 
     use_reset_best = args.reset_best and not args.no_reset_best
     best_score = -1e9 if (from_scratch or use_reset_best or args.init_from or getattr(args, "bc_dataset", None)) else prev_best
     track_crash_ema: dict[str, float] = {}
     last_phase = cur_phase_init
+    phase_start_update = 1
     t0 = time.time()
 
     try:
@@ -1827,6 +1907,7 @@ def train_single_variant(var_key: str, args):
                     car_class=car_class,
                 )
                 best_score = -1e9
+                phase_start_update = update
                 print(
                     f"[{var_name}] Entering Phase {cur_phase} at update {update}/{args.updates} "
                     f"(snapshot pooled, checkpoint baseline reset)"
@@ -2078,7 +2159,18 @@ def train_single_variant(var_key: str, args):
                         prev_ema = track_crash_ema.get(tid, w_cr_1k)
                         track_crash_ema[tid] = 0.80 * prev_ema + 0.20 * w_cr_1k
 
-            if checkpoint_metric == "pace":
+            if checkpoint_metric == "optimal":
+                # Balanced pace + clean lap reliability + collision-free multi-car racecraft composite
+                cur_score = (
+                    mean_rew
+                    + 0.009 * mean_spd
+                    + 0.08 * min(15, len(lap_times))
+                    - 0.85 * wall_crashes_1k
+                    - 0.75 * car_crashes_1k
+                    - 0.05 * ghost_overlaps_1k
+                    - 0.04 * off_pct
+                )
+            elif checkpoint_metric == "pace":
                 # Pace-first composite: strongly rewards genuine speed & completed fast laps without penalizing limit exploration
                 cur_score = (
                     mean_rew
@@ -2104,7 +2196,8 @@ def train_single_variant(var_key: str, args):
             saved_tag = ""
             nominal_min = max(15, critic_warmup_updates + 1)
             min_save_update = min(args.updates, max(1, critic_warmup_updates + 1)) if args.updates <= 15 else nominal_min
-            if update >= min_save_update and cur_score > best_score:
+            phase_settled = (phase_start_update == 1) or ((update - phase_start_update) >= 5) or (update == args.updates)
+            if update >= min_save_update and phase_settled and cur_score > best_score:
                 best_score = cur_score
                 export_actor_to_bin(
                     model,

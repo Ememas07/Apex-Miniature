@@ -118,11 +118,11 @@ export interface StartPolicyStatus {
 }
 
 export const DEFAULT_POLICY_MIX: AiPolicyMixWeights = {
-  v1: 100,
-  v2: 0,
+  v1: 0,
+  v2: 100,
 };
 
-const POLICY_MIX_STORAGE_KEY = 'apex_ai_policy_mix_v5_unified';
+const POLICY_MIX_STORAGE_KEY = 'apex_ai_policy_mix_v6_optimal';
 const START_POLICY_MODE_STORAGE_KEY = 'apex_ai_start_policy_mode_v1';
 const PERSONALITY_BLEND_STORAGE_KEY = 'apex_ai_personality_blend_v1';
 const PER_CLASS_POLICY_STORAGE_KEY = 'apex_ai_per_class_policy_v1';
@@ -249,16 +249,16 @@ const VARIANT_META: Record<
   { label: string; shortLabel: string; description: string }
 > = {
   v1: {
-    label: 'v1 General Fallback',
-    shortLabel: 'v1 Gen',
+    label: 'v1 Promoted Baseline',
+    shortLabel: 'v1 Base',
     description:
-      '59-input multi-class ANB1 binary fallback policy used when a dedicated per-class model is not loaded',
+      '59-input promoted previous-generation ANB1 binary baseline policy retained for A/B comparison and blending',
   },
   v2: {
-    label: 'v2 Racecraft Fallback',
-    shortLabel: 'v2 Craft',
+    label: 'v2 Optimal (Fast + Traffic)',
+    shortLabel: 'v2 Opt',
     description:
-      '59-input racecraft ANB1 binary fallback policy for multi-class traffic & Turn-1 discipline',
+      '59-input ANB1 v4 signed-pedal optimal policy combining full-throttle pace, calibrated braking, and lane-aware racecraft',
   },
 };
 
