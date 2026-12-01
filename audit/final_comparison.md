@@ -7,6 +7,7 @@ _Generated: 2026-12-01 19:20 UTC_
 | `aiPolicyWeights_v1.bin` | 100 | 31 (31.0%) | 192.46 km/h | 248.8 km/h | 28.9% | 24.48% | 6.9% | 1.54% | 69 | 0 |
 | `aiPolicyWeights_v2.bin` | 100 | 71 (71.0%) | 194.48 km/h | 262.8 km/h | 58.2% | 25.44% | 7.5% | 0.59% | 29 | 0 |
 
+
 ## Multi-Car Traffic Racecraft Overview
 | Model | Scenarios | Clean Survival | Clean Overtakes | Overtakes / Run | Car Crashes | Wall Crashes | Traffic Speed | Full-Thr % | Overlap % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
