@@ -41,6 +41,7 @@ interface ParticleSlot {
   colorHex: number;
   gravity: number;
   drag: number;
+  floorY: number;
 }
 
 const MAX_PARTICLES = 520;
@@ -138,6 +139,7 @@ export class RaceVfxManager {
         colorHex: 0xffffff,
         gravity: 0,
         drag: 1.5,
+        floorY: 0.04,
       });
     }
 
@@ -413,6 +415,7 @@ export class RaceVfxManager {
     slot.colorHex = colorHex;
     slot.gravity = pType === 'spark' ? -14.5 : pType === 'spray' ? -4.2 : pType === 'dust' ? -2.0 : 0.4;
     slot.drag = pType === 'spark' ? 0.8 : pType === 'flame' ? 2.5 : 1.6;
+    slot.floorY = y - 0.14;
   }
 
   public spawnExhaustBackfire(
@@ -550,7 +553,7 @@ export class RaceVfxManager {
       p.vz *= dragFactor;
       p.vy += p.gravity * safeDt;
       p.x += p.vx * safeDt;
-      p.y = Math.max(0.04, p.y + p.vy * safeDt);
+      p.y = Math.max(p.floorY, p.y + p.vy * safeDt);
       p.z += p.vz * safeDt;
 
       const t = p.age / p.life;

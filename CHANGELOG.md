@@ -4,6 +4,9 @@ All notable changes to **Apex Miniature** are documented in this file, ordered f
 
 ---
 
+## 2026-12-01 20:43
+- Fixed smoke and other trackside particle VFX (spray, dust, sparks, exhaust flames) sometimes snapping high above the car on banked corners or below-zero elevation sections by clamping each particle's floor height relative to its spawn elevation instead of a hardcoded `y = 0.04`.
+
 ## 2026-12-01 20:19
 - Fixed `THREE.OBJLoader: Unexpected line: "<!doctype html>"` console errors and invisible/missing car models (such as the Glickenhaus SCG 007) by returning proper `404` responses for missing static/model files instead of `index.html`, switching the PWA service worker to `NetworkFirst` for `manifest.json`, and rejecting HTML or empty meshes before parsing in `objCarLoader.ts` so fallback car geometry always renders.
 - Fixed distant cars disappearing on wide and TV broadcast cameras by extending camera far clipping planes (950m → 2600m, rear mirror 450m → 1000m), preventing over-aggressive LOD1 body culling, disabling premature frustum culling on LOD proxies, and raising car LOD switch distances (95m / 260m).
